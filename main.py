@@ -13,6 +13,7 @@ from farmland_soils import send_farmland_soils_to_db
 from site_towns import send_site_towns_to_db
 from roads_buildings import send_roads_buildings_to_db
 from scoring import send_scores_to_db
+from site_map import make_site_map
 import sqlite3
 import pandas as pd
 
@@ -29,6 +30,7 @@ RUN_FARMLAND_SOILS = False   # needs the sites table; first run downloads severa
 RUN_SITE_TOWNS = False   # needs the sites table; feeds the solar pause warning
 RUN_ROADS_BUILDINGS = False   # needs the sites table; what is left in and around each site
 RUN_SCORING = True   # takes a second; ranks whatever is in the sites table
+RUN_SITE_MAP = False   # writes data/site_map_<profile>.html from the saved scores
 
 grid = build_grid()
 if RUN_IRRADIANCE == True:
@@ -57,6 +59,8 @@ if RUN_ROADS_BUILDINGS == True:
     send_roads_buildings_to_db()
 if RUN_SCORING == True:
     send_scores_to_db()
+if RUN_SITE_MAP == True:
+    make_site_map()
 
 # send_irr_to_db(grid)
 
