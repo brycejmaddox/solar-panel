@@ -13,9 +13,12 @@ def build_grid():
 
     grid = []
     for i in range(lat_counters + 1):
-        lat = min_lat + (i * step)
+        # Round so repeated float addition can't produce values like
+        # 41.083333000000004. Every table joins on these coordinates,
+        # so they must be identical everywhere.
+        lat = round(min_lat + (i * step), 6)
         for j in range(long_counters + 1):
-            long = min_long + (j * step)
+            long = round(min_long + (j * step), 6)
             grid.append((lat, long))
 
     return grid

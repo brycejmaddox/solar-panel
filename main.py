@@ -1,20 +1,40 @@
 import math
 from grid_calculation import build_grid
 from irradiance import send_irr_to_db
+from elevation_and_slope import send_terrain_to_db
 import sqlite3
 import pandas as pd
 
-
+RUN_IRRADIANCE = False
+RUN_ELEVATION = True
 
 grid = build_grid()
-
-print(len(grid))
+if RUN_IRRADIANCE == True:
+    irradiance_send = send_irr_to_db(grid)
+if RUN_ELEVATION == True:
+    elevation_terrain_send = send_terrain_to_db(grid)
 
 # send_irr_to_db(grid)
 
-conn = sqlite3.connect("irradiance.db")
+conn = sqlite3.connect("main.db")
 
-print(pd.read_sql("SELECT COUNT(*) FROM ghi_grid", conn))
+# print("ghi data:")
+# print(pd.read_sql("SELECT * FROM ghi_grid", conn))
+# print("ghi were null:")
+# print(pd.read_sql("SELECT COUNT(*) FROM ghi_grid WHERE ghi IS NULL", conn))
 
-print(pd.read_sql("SELECT COUNT(*) FROM ghi_grid WHERE ghi IS NULL", conn))
+print("elevation data:")
+print(pd.read_sql("SELECT * FROM elevation_grid", conn))
+print("elevation where null:")
+print(pd.read_sql("SELECT COUNT(*) FROM elevation_grid WHERE center IS NULL OR north IS NULL OR south IS NULL OR east IS NULL OR west IS NULL", conn))
+print("where elevation center = 0:")
+print(pd.read_sql("SELECT COUNT(*) FROM elevation_grid WHERE center = 0", conn))
+
+print("slope and aspect data:")
+print(pd.read_sql("SELECT * FROM slope_and_aspect", conn))
+print(pd.read_sql("SELECT COUNT (*) FROM slope_and_aspect", conn))
+print("steepest points:")
+print(pd.read_sql("SELECT latitude, longitude, percent_grade, compass_aspect FROM slope_and_aspect ORDER BY percent_grade DESC LIMIT 10;", conn))
+
+conn.close()
 

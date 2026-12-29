@@ -66,13 +66,13 @@ async def fetch_all(grid):
 
 
 
-def send_irr_to_db(grid):
+def send_irr_to_db(grid, db_path="main.db"):
     irr_grid = asyncio.run(fetch_all(grid))
 
     irr_grid_df = pd.DataFrame(irr_grid, columns=["latitude", "longitude", "ghi"])
 
     # Transfer DataFrame to sql to make querying easier
-    conn = sqlite3.connect("main.db")
+    conn = sqlite3.connect(db_path)
 
     irr_grid_df.to_sql(name="ghi_grid", con=conn, if_exists="replace", index=False )
     print(pd.read_sql("SELECT * FROM ghi_grid", conn))
@@ -88,5 +88,6 @@ if __name__ == "__main__":
         (40.983333, -73.421444),
         (40.983333, -73.321444),
     ]
-    send_irr_to_db(test_grid)
+    # Write to a separate file so a test run never replaces real data in main.db
+    send_irr_to_db(test_grid, db_path="test.db")
     
