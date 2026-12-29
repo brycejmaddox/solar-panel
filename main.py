@@ -11,6 +11,7 @@ from flood_zones import send_flood_zones_to_db
 from contiguity import send_sites_to_db
 from farmland_soils import send_farmland_soils_to_db
 from site_towns import send_site_towns_to_db
+from roads_buildings import send_roads_buildings_to_db
 from scoring import send_scores_to_db
 import sqlite3
 import pandas as pd
@@ -26,6 +27,7 @@ RUN_FLOOD_ZONES = False
 RUN_CONTIGUITY = False   # needs every layer above; uses PROJECT_SIZE from config.py
 RUN_FARMLAND_SOILS = False   # needs the sites table; first run downloads several hundred MB
 RUN_SITE_TOWNS = False   # needs the sites table; feeds the solar pause warning
+RUN_ROADS_BUILDINGS = False   # needs the sites table; what is left in and around each site
 RUN_SCORING = True   # takes a second; ranks whatever is in the sites table
 
 grid = build_grid()
@@ -51,6 +53,8 @@ if RUN_FARMLAND_SOILS == True:
     send_farmland_soils_to_db(grid)
 if RUN_SITE_TOWNS == True:
     send_site_towns_to_db()
+if RUN_ROADS_BUILDINGS == True:
+    send_roads_buildings_to_db()
 if RUN_SCORING == True:
     send_scores_to_db()
 

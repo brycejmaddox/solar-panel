@@ -17,6 +17,8 @@ PROJECT_PROFILES = {
     },
 }
 
+STATE_FIPS = "09"   # Census code for the state we search: 09 = Connecticut
+
 PROJECT_SIZE = "utility"   # default: 100+ acre sites near transmission lines
 
 SETTINGS = PROJECT_PROFILES[PROJECT_SIZE]

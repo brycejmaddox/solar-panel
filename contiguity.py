@@ -11,9 +11,10 @@ from pyproj import Transformer
 from rasterio.features import shapes
 from rasterio.warp import transform_bounds
 from scipy import ndimage
-from config import PROJECT_PROFILES, PROJECT_SIZE
+from config import PROJECT_PROFILES, PROJECT_SIZE, STATE_FIPS
 from flood_zones import COASTAL_V, FLOODWAY, ONE_PCT, UNMAPPED, get_flood_raster
 from land_cover import BUILDABLE_GROUPS, CACHE_DIR, CLASS_GROUPS, get_nlcd_clip
+from roads_buildings import setback_pixels
 from terrain_raster import NLCD_PIXEL, get_slope_raster
 from transmission import (TRANSMISSION_MIN_KV, get_osm_power, nearest, parse_osm,
                           to_albers)
@@ -25,14 +26,15 @@ from wetlands_protected import (BUILDABLE_CLASSES, EXCLUDED_GAP, FARM_EASEMENT,
 # too small or too far from the grid. It does NOT score or rank them.
 #
 # Limits to remember when reading the results:
-#  - There is no road or building layer. NLCD marks some roads as developed, but
-#    narrow ones are missed, so a road may still cross a site.
+#  - A road can cross a site. Its strip is cut out of the acres, but the land on
+#    both sides still counts as one site, because a project can span a road. Wide
+#    roads that NLCD marks as developed still split sites.
+#  - The building data misses most growing tunnels and RVs (see roads_buildings.py).
 #  - A site is connected LAND, not one property. It may have many owners.
 
 # --- State boundary ----------------------------------------------------------
 # US Census TIGER/Line 2026: the legal state boundary, which runs out into Long
 # Island Sound. That's fine, because the land cover rule removes the water.
-STATE_FIPS = "09"   # Connecticut
 STATE_SOURCE = ("/vsizip/vsicurl/https://www2.census.gov/geo/tiger/TIGER2026/"
                 "STATE/tl_2026_us_state.zip/tl_2026_us_state.shp")
 
@@ -217,6 +219,25 @@ def keep_big_enough(sites, min_acres):
     return new_number[sites]
 
 
+def remove_setbacks(passing, candidates, layers, min_acres):
+    """Take the land near roads and buildings out of the sites.
+
+    Removing land can only shrink or split a site, never create one, so roads and
+    buildings are only looked up around the sites found without this rule."""
+    if candidates.max() == 0:
+        return candidates
+    outlines = gpd.GeoSeries(site_polygons(candidates, layers["transform"]), crs=layers["crs"])
+    roads, yards = setback_pixels(outlines, passing.shape, layers["transform"])
+    return cut_out(passing, roads, yards, min_acres)
+
+
+def cut_out(passing, roads, yards, min_acres):
+    """Yards can split a site. Roads can't: they are cut out after the sites are
+    numbered, so the land on both sides keeps one number."""
+    sites = label_sites(passing & ~yards)
+    return keep_big_enough(np.where(roads, 0, sites), min_acres)
+
+
 def site_polygons(sites, transform, connectivity=CONNECTIVITY):
     """The outline of each site 1..N, in map meters."""
     parts = {}
@@ -332,10 +353,11 @@ def find_sites(layers, grid, profile_name, db_path):
     min_acres = profile["min_contiguous_acres"]
     passing = passing_pixels(layers, profile["max_slope_percent"]) & layers["in_state"]
     before = keep_big_enough(label_sites(passing, min_width=1), min_acres)
-    sites = keep_big_enough(label_sites(passing), min_acres)
+    candidates = keep_big_enough(label_sites(passing), min_acres)
+    sites = remove_setbacks(passing, candidates, layers, min_acres)
     print(f"{profile_name}: {passing.sum() * PIXEL_ACRES:,.0f} acres pass every land rule")
     print(f"  areas of {min_acres}+ acres: {before.max()} before splitting thin strips, "
-          f"{sites.max()} after")
+          f"{candidates.max()} after, {sites.max()} after road and building setbacks")
 
     df = describe_sites(sites, layers)
     if df.empty:
@@ -426,7 +448,16 @@ def check_labeling():
     assert keep_big_enough(label_sites(patch), 100).max() == 1
     patch[5, 5] = False        # 449
     assert keep_big_enough(label_sites(patch), 100).max() == 0
-    print("Labeling checks passed: corner contact, thin strip, minimum size")
+
+    # A strip down the middle of a 20 x 40 field: a road keeps one site and loses
+    # the strip, and a row of yards leaves two sites.
+    field, strip = np.ones((20, 40), dtype=bool), np.zeros((20, 40), dtype=bool)
+    strip[:, 20] = True
+    nothing = np.zeros_like(strip)
+    road = cut_out(field, strip, nothing, 50)
+    assert road.max() == 1 and (road > 0).sum() == 780
+    assert cut_out(field, nothing, strip, 50).max() == 2
+    print("Labeling checks passed: corner contact, thin strip, minimum size, setbacks")
 
 
 if __name__ == "__main__":
