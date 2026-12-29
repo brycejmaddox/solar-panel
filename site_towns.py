@@ -21,10 +21,11 @@ TOWNS_URL = ("https://www2.census.gov/geo/tiger/TIGER2026/COUSUB/"
 # Connecticut Public Act 26-127, section 16: the Siting Council can't approve
 # solar in a town where approved solar already covers over 5.5% of the land, or
 # over 2% in a town bordering that one to the north. The law names no towns.
-# DEEP's draft report (November 2026) says it applied to these two when passed.
+# DEEP's draft report (November 2026) lists these three; Windsor Locks passes the
+# limit because solar at Bradley Airport counts the airport's whole parcel.
 # The end date is PAUSE_ENDS in scoring.py. Land zoned commercial or industrial
 # on January 1, 2024 is exempt, and we have no zoning data. Not legal advice.
-PAUSED_TOWNS = ["East Windsor", "Enfield"]
+PAUSED_TOWNS = ["East Windsor", "Enfield", "Windsor Locks"]
 
 
 def get_towns():
