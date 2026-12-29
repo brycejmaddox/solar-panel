@@ -8,6 +8,7 @@ from energy_yield import send_energy_yield_to_db
 from wetlands_protected import send_wetlands_protected_to_db
 from terrain_raster import send_terrain_raster_to_db
 from flood_zones import send_flood_zones_to_db
+from contiguity import send_sites_to_db
 import sqlite3
 import pandas as pd
 
@@ -19,6 +20,7 @@ RUN_ENERGY_YIELD = False
 RUN_WETLANDS_PROTECTED = False   # table is already filled; first run downloads ~900 MB
 RUN_TERRAIN_RASTER = False   # first run streams ~1 GB of elevation
 RUN_FLOOD_ZONES = False
+RUN_CONTIGUITY = False   # needs every layer above; uses PROJECT_SIZE from config.py
 
 grid = build_grid()
 if RUN_IRRADIANCE == True:
@@ -37,6 +39,8 @@ if RUN_TERRAIN_RASTER == True:
     send_terrain_raster_to_db(grid)
 if RUN_FLOOD_ZONES == True:
     send_flood_zones_to_db(grid)
+if RUN_CONTIGUITY == True:
+    send_sites_to_db(grid)
 
 # send_irr_to_db(grid)
 
