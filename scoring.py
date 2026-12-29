@@ -124,6 +124,19 @@ def warnings(site):
     return found
 
 
+def add_soils(summary, soils):
+    """Farmland soil facts, shown beside the score but never part of it. Nearly
+    every Connecticut site is good farm soil, so it says how hard a site is to
+    permit, not which site is best. The state rule is in farmland_soils.py."""
+    summary = summary.merge(soils, on="site_id", how="left")
+    summary["soil_note"] = [
+        "farmland soil unknown" if pd.isna(site.prime_fraction) else
+        f"{site.prime_fraction:.0%} prime farmland soil ({site.prime_acres:.0f} acres), "
+        f"{site.statewide_fraction:.0%} statewide importance"
+        for site in summary.itertuples()]
+    return summary
+
+
 def score_sites(sites, profile_name):
     """Returns (summary with one row per site, details with one row per site and
     variable, the 0-1 scores)."""
@@ -175,6 +188,12 @@ def replace_profile_rows(df, table, conn, profile_name):
     """Replace only this profile's rows, so both profiles can sit side by side."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
         conn.execute(f"DELETE FROM {table} WHERE profile = ?", (profile_name,))
+        # A table saved by an older version may lack a newer column. The other
+        # profile's rows get NULL there until that profile is run again.
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for column in df.columns.difference(existing, sort=False):
+            kind = "REAL" if pd.api.types.is_numeric_dtype(df[column]) else "TEXT"
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN "{column}" {kind}')
     df.to_sql(name=table, con=conn, if_exists="append", index=False)
 
 
@@ -185,11 +204,19 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
     csv_path = csv_path or os.path.join(CACHE_DIR, f"ranked_sites_{profile_name}.csv")
     conn = sqlite3.connect(sites_db_path or db_path, timeout=60)
     sites = pd.read_sql("SELECT * FROM sites WHERE profile = ?", conn, params=(profile_name,))
+    columns = ["site_id", "prime_fraction", "prime_acres", "statewide_fraction", "statewide_acres"]
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'site_soils'").fetchone():
+        soils = pd.read_sql(f"SELECT {', '.join(columns)} FROM site_soils WHERE profile = ?",
+                            conn, params=(profile_name,))
+    else:
+        print("No site_soils table, so farmland soil is unknown. Run farmland_soils.py's step.")
+        soils = pd.DataFrame(columns=columns)
     conn.close()
     if sites.empty:
         raise ValueError(f"No {profile_name} sites found. Run contiguity.py's step first.")
 
     summary, details, scores = score_sites(sites, profile_name)
+    summary = add_soils(summary, soils)
     sensitivity = test_weights(scores)
     sensitivity.insert(0, "profile", profile_name)
 
@@ -208,7 +235,8 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
         csv_path, index=False, encoding="utf-8-sig")
 
     print(f"{profile_name}: scored {summary['score'].notna().sum()} of {len(summary)} sites")
-    print(summary[["rank", "score", "latitude", "longitude", "acres", "warning_count"]]
+    print(summary[["rank", "score", "latitude", "longitude", "acres", "warning_count",
+                   "prime_fraction", "statewide_fraction"]]
           .head(TOP_N).round(2).to_string(index=False))
     print(f"\nEach weight moved {WEIGHT_CHANGE:.0%} down and up:")
     print(sensitivity.drop(columns="profile").round(3).to_string(index=False))
@@ -226,7 +254,11 @@ def check_scoring():
     only_grid = worst.assign(grid=1.0)
     assert np.isclose(total_score(only_grid, WEIGHTS)[0], WEIGHTS["grid"])
     assert list(rank(pd.Series([10.0, 30.0, 30.0]))) == [3, 1, 1]
-    print("Scoring checks passed: curves, totals, missing data, ties")
+    known = pd.DataFrame({"site_id": ["a"], "prime_fraction": [0.5], "prime_acres": [60.0],
+                          "statewide_fraction": [0.25], "statewide_acres": [30.0]})
+    noted = add_soils(pd.DataFrame({"site_id": ["a", "b"]}), known)["soil_note"]
+    assert noted[0].startswith("50% prime") and noted[1] == "farmland soil unknown"
+    print("Scoring checks passed: curves, totals, missing data, ties, soil notes")
 
 
 if __name__ == "__main__":
