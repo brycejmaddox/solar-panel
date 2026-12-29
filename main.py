@@ -9,6 +9,7 @@ from wetlands_protected import send_wetlands_protected_to_db
 from terrain_raster import send_terrain_raster_to_db
 from flood_zones import send_flood_zones_to_db
 from contiguity import send_sites_to_db
+from scoring import send_scores_to_db
 import sqlite3
 import pandas as pd
 
@@ -21,6 +22,7 @@ RUN_WETLANDS_PROTECTED = False   # table is already filled; first run downloads 
 RUN_TERRAIN_RASTER = False   # first run streams ~1 GB of elevation
 RUN_FLOOD_ZONES = False
 RUN_CONTIGUITY = False   # needs every layer above; uses PROJECT_SIZE from config.py
+RUN_SCORING = True   # takes a second; ranks whatever is in the sites table
 
 grid = build_grid()
 if RUN_IRRADIANCE == True:
@@ -41,6 +43,8 @@ if RUN_FLOOD_ZONES == True:
     send_flood_zones_to_db(grid)
 if RUN_CONTIGUITY == True:
     send_sites_to_db(grid)
+if RUN_SCORING == True:
+    send_scores_to_db()
 
 # send_irr_to_db(grid)
 
