@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from datetime import date
 import numpy as np
 import pandas as pd
 from config import PROJECT_PROFILES, PROJECT_SIZE
@@ -48,6 +49,10 @@ BARREN_WARNING = 0.5
 # Tying into a 345 kV line needs a costly substation that a project of this size
 # can rarely justify, so "close to a line" is less good news than it looks.
 HIGH_VOLTAGE_KV = 345
+# Connecticut can't approve new solar in some towns until this date (Public Act
+# 26-127, section 16). The towns are listed in site_towns.py. After it, the
+# warning switches itself off.
+PAUSE_ENDS = date(2027, 7, 1)
 
 WEIGHT_CHANGE = 0.20   # the sensitivity test moves each weight up and down 20%
 TOP_N = 10
@@ -109,9 +114,28 @@ def facts(site):
     }
 
 
+def pause_warning(site, today):
+    """The local solar pause, or None if it doesn't apply."""
+    if today >= PAUSE_ENDS:
+        return None
+    if pd.isna(site.paused_fraction):
+        return "town unknown, so local solar pauses weren't checked"
+    if site.paused_fraction == 0:
+        return None
+    # A site can cross a town line, and then only part of it is affected.
+    where = ("the site is" if site.paused_fraction > 0.995 else
+             f"{max(site.paused_fraction, 0.01):.0%} of the site is")
+    return (f"{where} in a town where new state solar approvals are paused until "
+            f"{PAUSE_ENDS:%B} {PAUSE_ENDS.day}, {PAUSE_ENDS.year}, "
+            "except on land zoned commercial or industrial")
+
+
 def warnings(site):
     """Things to check before trusting the score."""
     found = []
+    pause = pause_warning(site, date.today())
+    if pause:
+        found.append(pause)
     if site.flood_risk_unknown:
         found.append(f"flood risk unknown for {max(site.flood_unmapped_fraction, 0.01):.0%} of the site")
     if site.other_protected_fraction >= PROTECTED_WARNING:
@@ -144,9 +168,9 @@ def score_sites(sites, profile_name):
     scores = variable_scores(sites, PROJECT_PROFILES[profile_name])
     ranks = scores.apply(rank)
 
-    summary = sites[["site_id", "profile", "latitude", "longitude", "acres"]].copy()
-    summary.insert(2, "rank", rank(total_score(scores, WEIGHTS)))
-    summary.insert(3, "score", total_score(scores, WEIGHTS))
+    summary = sites[["site_id", "profile", "town", "latitude", "longitude", "acres"]].copy()
+    summary.insert(3, "rank", rank(total_score(scores, WEIGHTS)))
+    summary.insert(4, "score", total_score(scores, WEIGHTS))
     found = [warnings(site) for site in sites.itertuples()]
     summary["warning_count"] = [len(w) for w in found]
     summary["warnings"] = ["; ".join(w) for w in found]
@@ -197,6 +221,17 @@ def replace_profile_rows(df, table, conn, profile_name):
     df.to_sql(name=table, con=conn, if_exists="append", index=False)
 
 
+def read_site_facts(table, columns, step, conn, profile_name):
+    """site_id plus some columns from another per-site table. No table -> no
+    rows, so the merge that follows leaves those facts unknown."""
+    columns = ["site_id", *columns]
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+        print(f"No {table} table, so those facts are unknown. Run {step}'s step first.")
+        return pd.DataFrame(columns=columns)
+    return pd.read_sql(f"SELECT {', '.join(columns)} FROM {table} WHERE profile = ?", conn,
+                       params=(profile_name,))
+
+
 def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=None,
                       sites_db_path=None):
     """Score the sites table and save the ranking, the details and the weight
@@ -204,17 +239,15 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
     csv_path = csv_path or os.path.join(CACHE_DIR, f"ranked_sites_{profile_name}.csv")
     conn = sqlite3.connect(sites_db_path or db_path, timeout=60)
     sites = pd.read_sql("SELECT * FROM sites WHERE profile = ?", conn, params=(profile_name,))
-    columns = ["site_id", "prime_fraction", "prime_acres", "statewide_fraction", "statewide_acres"]
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'site_soils'").fetchone():
-        soils = pd.read_sql(f"SELECT {', '.join(columns)} FROM site_soils WHERE profile = ?",
-                            conn, params=(profile_name,))
-    else:
-        print("No site_soils table, so farmland soil is unknown. Run farmland_soils.py's step.")
-        soils = pd.DataFrame(columns=columns)
+    soils = read_site_facts("site_soils", ["prime_fraction", "prime_acres", "statewide_fraction",
+                                           "statewide_acres"], "farmland_soils.py", conn, profile_name)
+    towns = read_site_facts("site_towns", ["town", "paused_fraction"], "site_towns.py",
+                            conn, profile_name)
     conn.close()
     if sites.empty:
         raise ValueError(f"No {profile_name} sites found. Run contiguity.py's step first.")
 
+    sites = sites.merge(towns, on="site_id", how="left")
     summary, details, scores = score_sites(sites, profile_name)
     summary = add_soils(summary, soils)
     sensitivity = test_weights(scores)
@@ -235,7 +268,7 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
         csv_path, index=False, encoding="utf-8-sig")
 
     print(f"{profile_name}: scored {summary['score'].notna().sum()} of {len(summary)} sites")
-    print(summary[["rank", "score", "latitude", "longitude", "acres", "warning_count",
+    print(summary[["rank", "score", "town", "latitude", "longitude", "acres", "warning_count",
                    "prime_fraction", "statewide_fraction"]]
           .head(TOP_N).round(2).to_string(index=False))
     print(f"\nEach weight moved {WEIGHT_CHANGE:.0%} down and up:")
@@ -258,7 +291,12 @@ def check_scoring():
                           "statewide_fraction": [0.25], "statewide_acres": [30.0]})
     noted = add_soils(pd.DataFrame({"site_id": ["a", "b"]}), known)["soil_note"]
     assert noted[0].startswith("50% prime") and noted[1] == "farmland soil unknown"
-    print("Scoring checks passed: curves, totals, missing data, ties, soil notes")
+    def pause(share, today=date(2026, 12, 29)):
+        return pause_warning(pd.Series({"paused_fraction": share}), today)
+    assert pause(0.0) is None and pause(1.0).startswith("the site is in a town")
+    assert pause(0.48).startswith("48% of the site") and pause(np.nan).startswith("town unknown")
+    assert pause(1.0, today=PAUSE_ENDS) is None
+    print("Scoring checks passed: curves, totals, missing data, ties, soil notes, solar pause")
 
 
 if __name__ == "__main__":
