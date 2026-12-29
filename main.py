@@ -3,12 +3,14 @@ from grid_calculation import build_grid
 from irradiance import send_irr_to_db
 from elevation_and_slope import send_terrain_to_db
 from land_cover import send_land_cover_to_db
+from wetlands_protected import send_wetlands_protected_to_db
 import sqlite3
 import pandas as pd
 
 RUN_IRRADIANCE = False
 RUN_ELEVATION = False
 RUN_LAND_COVER = True
+RUN_WETLANDS_PROTECTED = False   # table is already filled; first run downloads ~900 MB
 
 grid = build_grid()
 if RUN_IRRADIANCE == True:
@@ -17,6 +19,8 @@ if RUN_ELEVATION == True:
     elevation_terrain_send = send_terrain_to_db(grid)
 if RUN_LAND_COVER == True:
     send_land_cover_to_db(grid)
+if RUN_WETLANDS_PROTECTED == True:
+    send_wetlands_protected_to_db(grid)
 
 # send_irr_to_db(grid)
 
