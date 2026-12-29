@@ -1,6 +1,8 @@
 import os
+import re
 import sqlite3
 import geopandas as gpd
+import httpx
 import numpy as np
 import pandas as pd
 import rasterio
@@ -34,6 +36,17 @@ STATE_FIPS = "09"   # Connecticut
 STATE_SOURCE = ("/vsizip/vsicurl/https://www2.census.gov/geo/tiger/TIGER2026/"
                 "STATE/tl_2026_us_state.zip/tl_2026_us_state.shp")
 
+# --- State-preserved farms ---------------------------------------------------
+# CT Department of Agriculture, "Farmland Preservation 2025", hosted by CT DEEP.
+# The state bought these farms' development rights, so the deed permanently
+# limits them to farming, and state guidance (a draft) rules out commercial
+# solar. PAD-US has many of them too, but often as just "Unknown Easement".
+# Limits: covers state programs only, not farms protected only by a town or land
+# trust, and farms preserved after the map was made are missing.
+# Connecticut only: another state needs its own source here.
+FARMS_URL = ("https://services1.arcgis.com/FjPcSmEFuDYlIdKC/arcgis/rest/services/"
+             "Farmland_Preservation_DoAG_2025/FeatureServer/1/query")
+
 # --- Connection rules --------------------------------------------------------
 # 4 = pixels connect only across a shared edge. 8 = corners count too. Two
 # fields that meet only at a corner aren't usefully connected, so 4 is the base.
@@ -58,6 +71,7 @@ def load_layers(grid):
         gap = padus["GAP_Sts"].astype(int)
         layers["protected"] = burn(padus[gap.isin(EXCLUDED_GAP)
                                          | (padus["DesTp_Desc"] == FARM_EASEMENT)], src)
+        layers["preserved_farm"] = burn(get_preserved_farms(src.crs), src)
         # GAP 3-4 land is allowed, but reported for each site as a warning.
         layers["any_protected"] = burn(padus, src)
         state = get_state_boundary(src.crs)
@@ -101,6 +115,38 @@ def get_state_boundary(crs):
     return gpd.read_file(path).to_crs(crs)
 
 
+def get_preserved_farms(crs):
+    """Land the state has restricted to farming, cached in data/."""
+    path = os.path.join(CACHE_DIR, f"preserved_farms_{STATE_FIPS}_2025.gpkg")
+    if not os.path.exists(path):
+        print("Downloading state-preserved farms (one-time, ~5 MB)...")
+
+        def query(**params):
+            response = httpx.get(FARMS_URL, params={"where": "1=1", **params}, timeout=120)
+            response.raise_for_status()
+            result = response.json()
+            if "error" in result:   # this server reports errors with status 200
+                raise RuntimeError(f"Preserved farms query failed: {result['error']}")
+            return result
+
+        expected = query(returnCountOnly="true", f="json")["count"]
+        features = query(outFields="PopupInfo", outSR=4326, f="geojson")["features"]
+        # A missing farm would look like open land, so make sure we got them all.
+        if len(features) != expected:
+            raise RuntimeError(f"Preserved farms: got {len(features)} of {expected}")
+        farms = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
+        # The useful fields are buried in a small HTML table. "No" marks parts
+        # left out of the restriction, such as house lots.
+        found = [re.search(r"<td>Restricted</td>\s*<td>(.*?)</td>", html)
+                 for html in farms["PopupInfo"]]
+        farms["restricted"] = [match and match[1] for match in found]
+        unexpected = set(farms["restricted"]) - {"Yes", "No", "<Null>"}
+        if unexpected:
+            raise RuntimeError(f"Unrecognized Restricted values: {unexpected}")
+        farms.loc[farms["restricted"] == "Yes", ["restricted", "geometry"]].to_file(path)
+    return gpd.read_file(path).to_crs(crs)
+
+
 def passing_pixels(layers, max_slope, allow_a_zones=False):
     """True for every pixel that passes all the land rules. Not clipped to the
     state. Land with no flood map passes here; its sites are flagged later."""
@@ -109,6 +155,7 @@ def passing_pixels(layers, max_slope, allow_a_zones=False):
             & (layers["slope"] <= max_slope)     # unknown (NaN) compares False
             & (layers["nwi"] == NWI_NONE)        # unmapped by NWI doesn't pass
             & ~layers["protected"]
+            & ~layers["preserved_farm"]
             & ~np.isin(layers["flood"], bad_flood))
 
 
