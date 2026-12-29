@@ -14,7 +14,7 @@ import pandas as pd
 RUN_IRRADIANCE = False
 RUN_ELEVATION = False
 RUN_LAND_COVER = True
-RUN_TRANSMISSION = True
+RUN_TRANSMISSION = False   # table is already filled
 RUN_ENERGY_YIELD = False
 RUN_WETLANDS_PROTECTED = False   # table is already filled; first run downloads ~900 MB
 RUN_TERRAIN_RASTER = False   # first run streams ~1 GB of elevation
