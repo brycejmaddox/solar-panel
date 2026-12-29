@@ -53,16 +53,24 @@ PADUS_PAGE = 500   # features per request (the server's limit is 2000)
 
 # GAP status: 1-2 = managed for biodiversity, 3 = protected but multiple uses
 # allowed (logging, recreation), 4 = no known biodiversity mandate.
-# Only 1-2 are a hard exclusion. GAP 3 is a separate flag for scoring.
+# Of these, only 1-2 are a hard exclusion. GAP 3 is a separate flag for scoring.
 # To exclude GAP 3 as well, use (1, 2, 3).
 EXCLUDED_GAP = (1, 2)
+
+# Farmland easements are excluded too, whatever their GAP status (mostly 4).
+# The owner has usually given up the right to develop the land for good. GAP
+# misses this because it rates protection of nature, not limits on building.
+# Limitation: many easements are labeled only "Unknown Easement" in PAD-US.
+# Some of those are farms too, and they are NOT caught here.
+FARM_EASEMENT = "Agricultural Easement"   # value in PAD-US's DesTp_Desc
 
 BUILDABLE_CLASSES = [c for g in BUILDABLE_GROUPS for c in CLASS_GROUPS[g]]
 
 COLUMNS = ["latitude", "longitude", "nwi_coverage",
            "nwi_wetland_fraction", "nwi_open_water_fraction",
            "protected_gap12_fraction", "protected_gap3_fraction",
-           "protected_any_fraction", "buildable_after_exclusions_fraction"]
+           "protected_any_fraction", "farm_easement_fraction",
+           "buildable_after_exclusions_fraction"]
 
 
 def cache_path(prefix, clip_path, extension):
@@ -196,6 +204,7 @@ def wetlands_protected_fractions(grid):
         water = nwi == NWI_WATER
         status = padus["GAP_Sts"].astype(int)
         gap = {code: burn(padus[status == code], src) for code in (1, 2, 3, 4)}
+        farm_easement = burn(padus[padus["DesTp_Desc"] == FARM_EASEMENT], src)
 
         # Which cell each pixel belongs to (1..N, 0 = none), as in land_cover.py
         cells = [(transform_geom("EPSG:4326", src.crs, cell_polygon(lat, long)), i + 1)
@@ -206,7 +215,7 @@ def wetlands_protected_fractions(grid):
     gap12 = gap[1] | gap[2]
     gap3 = gap[3] & ~gap12
     protected_any = gap12 | gap3 | gap[4]
-    excluded = wetland | water
+    excluded = wetland | water | farm_easement
     for code in EXCLUDED_GAP:
         excluded = excluded | gap[code]
     valid = np.isin(landcover, VALID_CLASSES)
@@ -234,6 +243,7 @@ def wetlands_protected_fractions(grid):
         share(count(gap12), whole_cell),
         share(count(gap3), whole_cell),
         share(count(protected_any), whole_cell),
+        share(count(farm_easement), whole_cell),
         # Unknown wetlands or unknown land cover -> unknown buildable land.
         share(count(buildable), np.where(in_nwi > 0, count(valid), 0)),
     ))
