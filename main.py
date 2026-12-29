@@ -7,6 +7,7 @@ from transmission import send_transmission_to_db
 from energy_yield import send_energy_yield_to_db
 from wetlands_protected import send_wetlands_protected_to_db
 from terrain_raster import send_terrain_raster_to_db
+from flood_zones import send_flood_zones_to_db
 import sqlite3
 import pandas as pd
 
@@ -17,6 +18,7 @@ RUN_TRANSMISSION = True
 RUN_ENERGY_YIELD = False
 RUN_WETLANDS_PROTECTED = False   # table is already filled; first run downloads ~900 MB
 RUN_TERRAIN_RASTER = False   # first run streams ~1 GB of elevation
+RUN_FLOOD_ZONES = False
 
 grid = build_grid()
 if RUN_IRRADIANCE == True:
@@ -33,6 +35,8 @@ if RUN_WETLANDS_PROTECTED == True:
     send_wetlands_protected_to_db(grid)
 if RUN_TERRAIN_RASTER == True:
     send_terrain_raster_to_db(grid)
+if RUN_FLOOD_ZONES == True:
+    send_flood_zones_to_db(grid)
 
 # send_irr_to_db(grid)
 
