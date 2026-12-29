@@ -16,3 +16,6 @@ wheels/
 *.db
 main.db
 test.py
+
+# Obsidian app settings (personal, not project code)
+.obsidian/
