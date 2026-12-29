@@ -4,6 +4,7 @@ from irradiance import send_irr_to_db
 from elevation_and_slope import send_terrain_to_db
 from land_cover import send_land_cover_to_db
 from transmission import send_transmission_to_db
+from energy_yield import send_energy_yield_to_db
 import sqlite3
 import pandas as pd
 
@@ -11,6 +12,7 @@ RUN_IRRADIANCE = False
 RUN_ELEVATION = False
 RUN_LAND_COVER = True
 RUN_TRANSMISSION = True
+RUN_ENERGY_YIELD = False
 
 grid = build_grid()
 if RUN_IRRADIANCE == True:
@@ -21,6 +23,8 @@ if RUN_LAND_COVER == True:
     send_land_cover_to_db(grid)
 if RUN_TRANSMISSION == True:
     send_transmission_to_db(grid)
+if RUN_ENERGY_YIELD == True:
+    send_energy_yield_to_db(grid)
 
 # send_irr_to_db(grid)
 
