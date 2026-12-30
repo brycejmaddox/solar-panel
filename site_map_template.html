@@ -112,7 +112,7 @@
       <p><b>This is a first screening, not advice.</b> It can suggest where to look next, not where to build.</p>
       <p><b>Not covered:</b> who owns the land or whether they would sell or lease it, local zoning, and
         whether the grid has spare capacity. One site can have many owners.</p>
-      <p><b>Warnings and farmland soil</b> are shown beside the score and never change it. "No warnings" only
+      <p><b>Warnings, farmland soil and rare species areas</b> are shown beside the score and never change it. "No warnings" only
         means our few checks found nothing. It does not mean a site is safe, suitable or approved.</p>
       <p><b>Outlines</b> look stepped because the land data comes in 30-meter squares. Small roads and
         buildings can sit inside them, so check the aerial photos, which can also be out of date.</p>
@@ -275,6 +275,10 @@ function choose(site) {
     make("section", "box", make("h3", "", "Farmland soil"),
       make("p", "", site.soil[0].toUpperCase() + site.soil.slice(1)),
       make("p", "muted", "Not part of the score. Good farm soil can make permits harder to get.")),
+    make("section", "box", make("h3", "", "Rare species areas"),
+      make("p", "", site.habitat[0].toUpperCase() + site.habitat.slice(1)),
+      make("p", "muted", "Not part of the score. The state blurs this map on purpose, so it can't show exact " +
+        "places or shares. Compiled by CT DEEP.")),
     make("section", "section", make("h3", "", "What makes up the score"),
       ...site.variables.map((variable, i) => variableBlock(site, variable, i))));
   panel.hidden = false;

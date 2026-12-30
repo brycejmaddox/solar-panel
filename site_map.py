@@ -11,8 +11,8 @@ from config import PROJECT_PROFILES, PROJECT_SIZE
 from contiguity import ACRES_PER_MW
 from grid_calculation import build_grid
 from land_cover import CACHE_DIR
-from scoring import (ENERGY_RANGE, GRID_BEST_KM, LABELS, LAND_VALUES, PAUSE_ENDS, SIZE_BEST_MULTIPLE,
-                     SLOPE_BEST_PERCENT, WEIGHTS)
+from scoring import (ENERGY_RANGE, GRID_BEST_KM, HABITAT_NOTES, LABELS, LAND_VALUES, PAUSE_ENDS,
+                     SIZE_BEST_MULTIPLE, SLOPE_BEST_PERCENT, WEIGHTS)
 from site_towns import PAUSED_TOWNS, get_towns
 from transmission import (TO_ALBERS, TRANSMISSION_MIN_KV, VOLTAGE_CLASSES, get_osm_power,
                           parse_osm)
@@ -162,6 +162,7 @@ def site_features(scores, details, outlines):
             "acres": site.acres, "latitude": site.latitude, "longitude": site.longitude,
             "warnings": split_warnings(site),
             "soil": missing_to_none(site.soil_note) or "farmland soil unknown",
+            "habitat": missing_to_none(site.habitat_note) or HABITAT_NOTES["not checked"],
             "variables": variables}))
     return features
 

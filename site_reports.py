@@ -20,8 +20,8 @@ from grid_calculation import build_grid
 from land_cover import CACHE_DIR
 from roads_buildings import (ACRE_M2, BUILDING_SETBACK_M, LOCAL_ROADS, ROAD_SETBACK_M, get_roads,
                              near)
-from scoring import (LABELS, PAUSE_ENDS, SOLAR_FARM_WARNING, WEIGHTS, read_site_facts,
-                     solar_farm_warning, warnings)
+from scoring import (HABITAT_NOTES, LABELS, PAUSE_ENDS, SOLAR_FARM_WARNING, WEIGHTS, habitat_group,
+                     read_site_facts, solar_farm_warning, warnings)
 from site_map import check_same_sites, how_scored, read_scores, split_warnings
 from solar_farms import get_solar_farms
 from transmission import TO_ALBERS, TRANSMISSION_MIN_KV, get_osm_power, parse_osm
@@ -59,6 +59,15 @@ WARNING_STEPS = [
     ("costly to connect to", "Ask the electric utility whether a lower-voltage line or substation "
      "nearby could take the project."),
 ]
+# The same for the rare species groups in scoring.py. "Farther away" needs no step of
+# its own, because the general list below already mentions surveys.
+HABITAT_STEPS = {
+    "inside or touching": "Ask the state environmental agency for a rare species review of this exact "
+                          "site. The public map is blurred on purpose, so only a review gives a precise answer.",
+    "close": "Ask the state environmental agency early whether this site needs a rare species review. "
+             "Access roads or power lines could cross into the mapped area next to it.",
+    "not checked": "Check the state's rare species map for this site.",
+}
 UNKNOWN_WARNING_STEP = "Look into this warning before going further: "
 
 # --- What SolarScout never looks at ------------------------------------------
@@ -71,8 +80,10 @@ NOT_CHECKED = [
     ("Room on the grid", "Being near a line doesn't mean it can take more power. Ask the electric "
      "utility about capacity and connection cost."),
     ("The site itself", "Everything here comes from maps. Look at a recent aerial photo, then visit."),
-    ("Wildlife, historic sites and past pollution", "Ask the state's environmental and historic "
-     "preservation offices."),
+    ("Which species live there", "Maps can't show this. Ask the state environmental agency whether the "
+     "site needs a survey, even if it is outside the mapped areas."),
+    ("Historic sites and past pollution", "Ask the state's environmental and historic preservation "
+     "offices."),
 ]
 
 # --- State rules worth knowing -----------------------------------------------
@@ -95,11 +106,15 @@ SOURCES = [
     ("Protected land", "PAD-US 4.1 (USGS)", "March 2025"),
     ("Existing solar farms", "US Large-Scale Solar Photovoltaic Database 4.0 (USGS, Berkeley Lab), "
      "1 MW or more", "April 2026"),
+    ("Federal critical habitat", "US Fish and Wildlife Service", "December 2026"),
     ("Towns and roads", "US Census TIGER/Line", "2026"),
 ]
 STATE_SOURCES = {
     "09": [("State-preserved farms", "Farmland Preservation (CT Department of Agriculture)", "2025"),
-           ("Buildings", "2D Building Footprints (State of Connecticut)", "Spring 2023")],
+           ("Buildings", "2D Building Footprints (State of Connecticut)", "Spring 2023"),
+           ("Rare species areas", "Natural Diversity Data Base, compiled by CT DEEP. For early "
+            "screening only", "December 2026"),
+           ("Rare types of habitat", "Critical Habitats (CT DEEP)", "Mapped 2007-2009")],
 }
 
 
@@ -159,6 +174,17 @@ def is_built(site):
     return not pd.isna(site.solar_farm_fraction) and site.solar_farm_fraction >= SOLAR_FARM_WARNING
 
 
+# Habitat maps besides the state's rare species areas: (column, what an overlap means).
+OTHER_HABITAT = {
+    "state_habitat_fraction": "It also overlaps a state-mapped rare type of habitat, where the state "
+                              "recommends surveys.",
+    "federal_habitat_fraction": "It also overlaps federal critical habitat, which matters if the project "
+                                "needs a federal permit or federal money.",
+    "federal_proposed_fraction": "It also overlaps proposed federal critical habitat, which isn't in "
+                                 "force yet.",
+}
+
+
 # --- Reading and checking the inputs -----------------------------------------
 def read_inputs(db_path, profile_name, gpkg_path):
     """(one row per site with every fact, score details, outlines), best first."""
@@ -178,6 +204,9 @@ def read_inputs(db_path, profile_name, gpkg_path):
                 "roads_buildings.py", conn, profile_name),
             "site_solar_farms": read_site_facts(
                 "site_solar_farms", ["solar_farm_fraction", "solar_farms"], "solar_farms.py",
+                conn, profile_name),
+            "site_habitat": read_site_facts(
+                "site_habitat", ["nddb_fraction", "nddb_distance_km", *OTHER_HABITAT], "habitat.py",
                 conn, profile_name)}
     finally:
         conn.close()
@@ -197,7 +226,7 @@ def combine(scores, sites, extra, outlines):
             raise RuntimeError(f"{name} and site_scores list different sites. Run every step from "
                                "contiguity.py's to scoring.py's again.")
     merged = scores[["site_id", "rank", "score", "town", "warning_count", "warnings", "soil_note",
-                     "acres"]].merge(sites, on="site_id", suffixes=("_scored", ""))
+                     "habitat_group", "acres"]].merge(sites, on="site_id", suffixes=("_scored", ""))
     drawn = merged["site_id"].map(outlines.set_index("site_id").to_crs("EPSG:5070").area / ACRE_M2)
     if not (np.allclose(merged["acres_scored"], merged["acres"])
             and np.allclose(drawn, merged["acres"], rtol=0.01)):
@@ -211,6 +240,9 @@ def combine(scores, sites, extra, outlines):
         if expected and expected not in split_warnings(site):
             raise RuntimeError(f"{site.site_id}: the stored warnings don't match site_solar_farms. "
                                "Run scoring.py's step again.")
+        if "site_habitat" in extra and habitat_group(site) != site.habitat_group:
+            raise RuntimeError(f"{site.site_id}: the stored rare species group doesn't match "
+                               "site_habitat. Run scoring.py's step again.")
     return merged
 
 
@@ -545,12 +577,24 @@ def solar_farm_fact(site):
     return f"At least {percent(site.solar_farm_fraction)} of the site: {site.solar_farms}."
 
 
+def habitat_fact(site):
+    """The group only. A percentage would be more exact than the blurred map."""
+    text = f"{capital(HABITAT_NOTES[site.habitat_group])}."
+    if site.habitat_group != "not checked":
+        text += " The state blurs this map on purpose, so it can't show exact places or shares."
+    for column, meaning in OTHER_HABITAT.items():
+        if getattr(site, column) > 0:   # unknown (NaN) compares False
+            text += f" {meaning}"
+    return text
+
+
 def facts_table(site):
     rows = [("Existing solar farms", solar_farm_fact(site)),
             ("Farmland soil", f"{capital(site.soil_note)}. {soil_fact(site)}"
              if not pd.isna(site.soil_note) else soil_fact(site)),
             ("Town rules", town_fact(site)), ("Roads and buildings", road_fact(site)),
             ("Flooding and wetlands", flood_fact(site)), ("Protected land", protected_fact(site)),
+            ("Rare species areas", habitat_fact(site)),
             ("Nearest substation", substation_fact(site))]
     return tag("section", tag("h2", "Facts that are not in the score"),
                tag("table", *(tag("tr", tag("th", name, scope="row"), tag("td", text))
@@ -566,6 +610,8 @@ def next_steps(site):
                      "lanes that a project could cross.")
     if not pd.isna(site.building_count) and site.building_count > 0:
         steps.append("Check what the buildings inside the outline are.")
+    if site.habitat_group in HABITAT_STEPS:
+        steps.append(HABITAT_STEPS[site.habitat_group])
     return steps
 
 
@@ -715,7 +761,8 @@ def made_up_site(**changes):
         "tx_voltage_kv": 115.0, "dist_substation_km": 2.0, "substation_voltage_kv": 115.0,
         "soil_coverage": 1.0, **{f"{name}_acres": 20.0 for name in CLASS_CODES},
         "paused_fraction": 0.0, "building_count": 0, "building_near_count": 3, "road_km": 0.0,
-        "largest_piece_acres": 120.0, "solar_farm_fraction": 0.0, "solar_farms": ""}
+        "largest_piece_acres": 120.0, "solar_farm_fraction": 0.0, "solar_farms": "",
+        "habitat_group": "farther away", **dict.fromkeys(OTHER_HABITAT, 0.0)}
     return SimpleNamespace(**{**facts, **changes})
 
 
@@ -754,12 +801,14 @@ def check_site_reports():
     built = made_up_page(made_up_site(solar_farm_fraction=0.84, solar_farms="A & B, built 2020",
                                       warnings=text, warning_count=1))
     assert "Already partly a solar farm" in built and html.escape(text) in built
+    for group, note in HABITAT_NOTES.items():
+        assert html.escape(capital(note)) in made_up_page(made_up_site(habitat_group=group))
     # Missing data reads as unknown, and never leaks out as "nan" or a zero.
     missing = dict.fromkeys(["rank", "score", "soil_note", "soil_coverage", "paused_fraction",
                              "flood_unmapped_fraction", "other_protected_fraction", "dist_tx_km",
                              "dist_substation_km", "building_count", "building_near_count", "road_km",
-                             "largest_piece_acres", "solar_farm_fraction", "solar_farms"], np.nan)
-    empty = made_up_page(made_up_site(**missing), score=np.nan, rank=np.nan)
+                             "largest_piece_acres", "solar_farm_fraction", "solar_farms", *OTHER_HABITAT], np.nan)
+    empty = made_up_page(made_up_site(**missing, habitat_group="not checked"), score=np.nan, rank=np.nan)
     assert not re.search(r"\bnan\b", empty.lower()) and empty.count("nknown") >= 20
     assert "0.0 of" not in empty
 
@@ -772,7 +821,8 @@ def check_site_reports():
     assert "1,000 ft (305 m)" in scale_bar(window)
 
     scores = pd.DataFrame({"site_id": ["a"], "rank": [1], "score": [50.0], "town": ["T"], "warnings": [""],
-                           "warning_count": [0], "soil_note": [""], "acres": [10_000 / ACRE_M2]})
+                           "warning_count": [0], "soil_note": [""],
+                           "habitat_group": ["close"], "acres": [10_000 / ACRE_M2]})
     outlines = gpd.GeoDataFrame({"site_id": ["a"]}, geometry=[shapely.box(0, 0, 100, 100)], crs="EPSG:5070")
     sites = scores[["site_id", "acres"]]
     farms = pd.DataFrame({"site_id": ["a"], "solar_farm_fraction": [0.0], "solar_farms": [""]})
@@ -784,6 +834,14 @@ def check_site_reports():
         except RuntimeError:
             continue
         raise AssertionError("Mismatched tables were not caught")
+    # A site stored as "close" that now overlaps an area means the scores are stale.
+    stale = pd.DataFrame({"site_id": ["a"], "nddb_fraction": [0.1], "nddb_distance_km": [0.0]})
+    try:
+        combine(scores, sites, {"site_solar_farms": farms, "site_habitat": stale}, outlines)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("A stale rare species group was not caught")
     print("Site report checks passed: escaping, missing data, next steps, drawing, mismatched tables")
 
 

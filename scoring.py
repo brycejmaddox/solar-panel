@@ -55,6 +55,22 @@ HIGH_VOLTAGE_KV = 345
 # warning switches itself off.
 PAUSE_ENDS = date(2027, 7, 1)
 
+# --- Rare species groups -------------------------------------------------------
+# Shown beside the score as a group, never as a percentage. The state blurs its map
+# on purpose, so "10% covered" would claim more than the map knows, and any overlap
+# at all triggers the same review. The exact share stays in the site_habitat table.
+# The state draws about 0.25 miles around each record, so we call a site this near an
+# area "close". That cutoff is our choice, not a state rule.
+HABITAT_CLOSE_KM = 0.402   # 0.25 miles
+HABITAT_NOTES = {
+    "inside or touching": "inside or touching a mapped rare species area, so a state review is likely "
+                          "(about 10 weeks, longer if surveys are needed)",
+    "close": "just outside a mapped rare species area, so check with the state early",
+    "farther away": "no mapped rare species area within about 400 m, which doesn't prove there "
+                    "are no rare species",
+    "not checked": "rare species areas weren't checked",
+}
+
 WEIGHT_CHANGE = 0.20   # the sensitivity test moves each weight up and down 20%
 TOP_N = 10
 
@@ -175,6 +191,24 @@ def add_soils(summary, soils):
     return summary
 
 
+def habitat_group(site):
+    """Which of the HABITAT_NOTES fits. Distance 0 means it overlaps or touches."""
+    if pd.isna(site.nddb_fraction):
+        return "not checked"
+    if site.nddb_distance_km == 0:
+        return "inside or touching"
+    # Checked, but no distance = nothing found within the search range.
+    return "close" if site.nddb_distance_km <= HABITAT_CLOSE_KM else "farther away"
+
+
+def add_habitat(summary, habitat):
+    """The rare species group and its explanation, never part of the score."""
+    summary = summary.merge(habitat, on="site_id", how="left")
+    summary["habitat_group"] = [habitat_group(site) for site in summary.itertuples()]
+    summary["habitat_note"] = summary["habitat_group"].map(HABITAT_NOTES)
+    return summary.drop(columns=["nddb_fraction", "nddb_distance_km"])
+
+
 def score_sites(sites, profile_name):
     """Returns (summary with one row per site, details with one row per site and
     variable, the 0-1 scores)."""
@@ -259,6 +293,8 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
                             conn, profile_name)
     solar_farms = read_site_facts("site_solar_farms", ["solar_farm_fraction", "solar_farms"],
                                   "solar_farms.py", conn, profile_name)
+    habitat = read_site_facts("site_habitat", ["nddb_fraction", "nddb_distance_km"], "habitat.py",
+                              conn, profile_name)
     conn.close()
     if sites.empty:
         raise ValueError(f"No {profile_name} sites found. Run contiguity.py's step first.")
@@ -267,6 +303,7 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
     sites = sites.merge(solar_farms, on="site_id", how="left")
     summary, details, scores = score_sites(sites, profile_name)
     summary = add_soils(summary, soils)
+    summary = add_habitat(summary, habitat)
     sensitivity = test_weights(scores)
     sensitivity.insert(0, "profile", profile_name)
 
@@ -308,6 +345,12 @@ def check_scoring():
                           "statewide_fraction": [0.25], "statewide_acres": [30.0]})
     noted = add_soils(pd.DataFrame({"site_id": ["a", "b"]}), known)["soil_note"]
     assert noted[0].startswith("50% prime") and noted[1] == "farmland soil unknown"
+    near = pd.DataFrame({"site_id": list("abcde"), "nddb_fraction": [0.02, 0, 0, 0, 0],
+                         "nddb_distance_km": [0, 0, HABITAT_CLOSE_KM, 0.41, np.nan]})
+    noted = add_habitat(pd.DataFrame({"site_id": list("abcdef")}), near)   # "f" has no row
+    assert list(noted["habitat_group"]) == ["inside or touching"] * 2 + ["close"] + [
+        "farther away"] * 2 + ["not checked"]
+    assert noted["habitat_note"].notna().all()
     def pause(share, today=date(2026, 12, 29)):
         return pause_warning(pd.Series({"paused_fraction": share}), today)
     assert pause(0.0) is None and pause(1.0).startswith("the site is in a town")
@@ -318,7 +361,7 @@ def check_scoring():
     assert solar_farm(0.0) is None and "weren't checked" in solar_farm(np.nan)
     assert solar_farm(0.48) == "already a solar farm on at least 48% of the site (A, built 2020)"
     print("Scoring checks passed: curves, totals, missing data, ties, soil notes, solar pause, "
-          "solar farms")
+          "solar farms, habitat groups")
 
 
 if __name__ == "__main__":
