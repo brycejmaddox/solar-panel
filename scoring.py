@@ -46,6 +46,7 @@ LAND_VALUES = {"shrub_grass": 1.0, "agriculture": 0.5, "barren": 0.5}
 # --- Warnings ----------------------------------------------------------------
 PROTECTED_WARNING = 0.05   # share of the site on the protected-land list
 BARREN_WARNING = 0.5
+SOLAR_FARM_WARNING = 0.01  # below this it is just two outlines touching
 # Tying into a 345 kV line needs a costly substation that a project of this size
 # can rarely justify, so "close to a line" is less good news than it looks.
 HIGH_VOLTAGE_KV = 345
@@ -130,9 +131,22 @@ def pause_warning(site, today):
             "except on land zoned commercial or industrial")
 
 
+def solar_farm_warning(site):
+    """The site is already partly or fully built on, or None if it isn't."""
+    if pd.isna(site.solar_farm_fraction):
+        return "existing solar farms weren't checked"
+    if site.solar_farm_fraction < SOLAR_FARM_WARNING:
+        return None
+    return (f"already a solar farm on at least {site.solar_farm_fraction:.0%} of the site "
+            f"({site.solar_farms})")
+
+
 def warnings(site):
     """Things to check before trusting the score."""
     found = []
+    solar_farm = solar_farm_warning(site)
+    if solar_farm:   # first, because it can rule a site out by itself
+        found.append(solar_farm)
     pause = pause_warning(site, date.today())
     if pause:
         found.append(pause)
@@ -243,11 +257,14 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
                                            "statewide_acres"], "farmland_soils.py", conn, profile_name)
     towns = read_site_facts("site_towns", ["town", "paused_fraction"], "site_towns.py",
                             conn, profile_name)
+    solar_farms = read_site_facts("site_solar_farms", ["solar_farm_fraction", "solar_farms"],
+                                  "solar_farms.py", conn, profile_name)
     conn.close()
     if sites.empty:
         raise ValueError(f"No {profile_name} sites found. Run contiguity.py's step first.")
 
     sites = sites.merge(towns, on="site_id", how="left")
+    sites = sites.merge(solar_farms, on="site_id", how="left")
     summary, details, scores = score_sites(sites, profile_name)
     summary = add_soils(summary, soils)
     sensitivity = test_weights(scores)
@@ -296,7 +313,12 @@ def check_scoring():
     assert pause(0.0) is None and pause(1.0).startswith("the site is in a town")
     assert pause(0.48).startswith("48% of the site") and pause(np.nan).startswith("town unknown")
     assert pause(1.0, today=PAUSE_ENDS) is None
-    print("Scoring checks passed: curves, totals, missing data, ties, soil notes, solar pause")
+    def solar_farm(share):
+        return solar_farm_warning(pd.Series({"solar_farm_fraction": share, "solar_farms": "A, built 2020"}))
+    assert solar_farm(0.0) is None and "weren't checked" in solar_farm(np.nan)
+    assert solar_farm(0.48) == "already a solar farm on at least 48% of the site (A, built 2020)"
+    print("Scoring checks passed: curves, totals, missing data, ties, soil notes, solar pause, "
+          "solar farms")
 
 
 if __name__ == "__main__":
