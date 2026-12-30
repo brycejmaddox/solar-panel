@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!-- site_reports.py fills in $$title and $$body and saves the finished pages in
+     data/. Edit this file, not the finished pages. A literal dollar sign here
+     has to be written twice. Nothing loads from the internet. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+<style>
+  :root { --ink: #1b2733; --muted: #566473; --rule: #d9dfe5; --accent: #14507a;
+          --warn: #8a3b00; --warn-wash: #fff3e4; --stop: #9d1c1c; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 860px; padding: 20px 24px 40px; color: var(--ink); background: #fff;
+         font: 15px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; padding: 0; }
+  h1 { font-size: 28px; line-height: 1.2; } h2 { font-size: 18px; margin-bottom: 8px; } h3 { font-size: 15px; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 3px solid #1e7fd0; outline-offset: 2px; }
+  section { margin-top: 26px; }
+  ul, ol { padding-left: 21px; } li { margin-top: 5px; }
+  .muted { color: var(--muted); font-size: 13.5px; }
+  .top a { white-space: nowrap; }
+  .top { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+  /* Warnings are stored in lower case. This only changes how they look. */
+  .warning-text::first-letter { text-transform: uppercase; }
+
+  .built { background: var(--stop); color: #fff; padding: 13px 16px; margin-bottom: 16px; border: 3px solid var(--stop); }
+  .built strong { display: block; font-size: 21px; line-height: 1.25; }
+  .built p { margin-top: 4px; }
+  .tag { display: inline-block; background: var(--stop); color: #fff; font-weight: 700; font-size: 13px; padding: 1px 7px; }
+
+  .numbers { display: flex; flex-wrap: wrap; gap: 12px 34px; margin: 16px 0; }
+  .numbers dt { font-size: 13px; color: var(--muted); }
+  .numbers dd { font-size: 25px; font-weight: 650; line-height: 1.2; }
+  .summary { font-size: 16.5px; max-width: 70ch; }
+
+  .box { padding: 13px 16px; border: 1px solid var(--rule); border-radius: 6px; }
+  .box.warn { background: var(--warn-wash); border: 2px solid #c06a1c; }
+  .box.warn h2 { color: var(--warn); } .box.warn li { font-weight: 600; }
+  .box .muted { margin-top: 7px; }
+
+  .drawings { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .drawings svg { display: block; width: 100%; height: auto; border: 1px solid #aab5c0; background: #fff; }
+  .drawings figcaption { margin-top: 5px; font-size: 13.5px; }
+  .drawings text { font: 600 13px "Segoe UI", system-ui, sans-serif; fill: var(--ink);
+                   stroke: #fff; stroke-width: 4px; paint-order: stroke; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 8px; font-size: 13.5px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend svg { width: 24px; height: 12px; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--rule); }
+  th:last-child, td:last-child { padding-right: 0; }
+  thead th { font-size: 13px; color: var(--muted); font-weight: 600; }
+  tbody th { font-weight: 600; }
+  .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; background: #dfe5ea; margin: 5px 0; max-width: 330px; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .facts th { width: 26%; }
+  .checks th { width: 33%; }
+  .sources { font-size: 13.5px; } .sources :is(th, td) { padding-top: 5px; padding-bottom: 5px; }
+  .index ul { padding-left: 16px; } .index li:first-child { margin-top: 0; }
+
+  @media (max-width: 640px) {
+    body { padding: 14px 15px 30px; }
+    .drawings { grid-template-columns: 1fr; }
+    .facts, .checks { display: block; }
+    :is(.facts, .checks) :is(tbody, tr, th, td) { display: block; width: auto; }
+    :is(.facts, .checks) tr { border-bottom: 1px solid var(--rule); padding: 7px 0; }
+    :is(.facts, .checks) :is(th, td) { border: 0; padding: 0; }
+    /* The index and score tables turn into one block per row, with small labels. */
+    .stack, .stack tbody { display: block; } .stack thead { display: none; }
+    .stack tr { display: grid; grid-template-columns: repeat(3, auto) 1fr; gap: 2px 16px; padding: 11px 0; border-bottom: 1px solid var(--rule); }
+    .stack :is(th, td) { border: 0; padding: 0; text-align: left; }
+    .stack td::before { content: attr(data-label) " "; color: var(--muted); font-size: 13px; }
+    .stack :is(th, .wide) { grid-column: 1 / -1; } .stack .wide::before { content: none; }
+  }
+
+  @page { margin: 13mm; }
+  @media print {
+    body { max-width: none; padding: 0; font-size: 10pt; }
+    /* Browsers drop background colors when printing unless told not to. */
+    * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    .no-print { display: none; }
+    section { margin-top: 14px; } .bar { margin: 3px 0; }
+    td h3 { display: inline; margin-right: 8px; font-size: inherit; }   /* saves a line per row */
+    .summary { font-size: 11pt; max-width: none; } .muted, .legend, .drawings figcaption { font-size: 9pt; }
+    th, td { padding-top: 4px; padding-bottom: 4px; } .sources { font-size: 8.5pt; }
+    .sources :is(th, td) { padding-top: 2px; padding-bottom: 2px; } .numbers { margin: 10px 0; }
+    .box, .built, figure, tr, li { break-inside: avoid; }
+    h2 { break-after: avoid; }
+    thead { display: table-header-group; }
+  }
+</style>
+</head>
+<body>
+$body
+</body>
+</html>
