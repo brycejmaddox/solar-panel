@@ -18,6 +18,7 @@ from parcels import send_parcels_to_db
 from habitat import send_habitat_to_db
 from scoring import send_scores_to_db
 from site_map import make_site_map
+from site_reports import make_site_reports
 import sqlite3
 import pandas as pd
 
@@ -39,6 +40,7 @@ RUN_PARCELS = False   # needs the sites table; how split up the land ownership i
 RUN_HABITAT = False   # needs the sites table; rare species areas, facts only for now
 RUN_SCORING = True   # takes a second; ranks whatever is in the sites table
 RUN_SITE_MAP = False   # writes data/site_map_<profile>.html from the saved scores
+RUN_SITE_REPORTS = False   # writes data/site_reports_<profile>/, one page per site, from the saved scores
 
 grid = build_grid()
 if RUN_IRRADIANCE == True:
@@ -77,6 +79,8 @@ if RUN_SCORING == True:
     send_scores_to_db()
 if RUN_SITE_MAP == True:
     make_site_map()
+if RUN_SITE_REPORTS == True:
+    make_site_reports()
 
 # send_irr_to_db(grid)
 
