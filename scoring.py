@@ -157,6 +157,22 @@ def solar_farm_warning(site):
             f"({site.solar_farms})")
 
 
+def road_split_warning(site):
+    """Mapped roads leave no single piece as big as the project's minimum, or None.
+    A site may span roads (see contiguity.py), and some mapped "roads" are farm lanes
+    a project could cross. So this means "check", not "rule out"."""
+    if pd.isna(site.largest_piece_acres):
+        return "road splits weren't checked"
+    min_acres = PROJECT_PROFILES[site.profile]["min_contiguous_acres"]
+    if site.largest_piece_acres >= min_acres:
+        return None
+    # 99.6 would round to "100 acres, under the 100-acre minimum".
+    size = (f"just under {min_acres}" if round(site.largest_piece_acres) >= min_acres else
+            f"about {site.largest_piece_acres:.0f}")
+    return (f"mapped roads split the site, and the biggest single piece is {size} acres "
+            f"(the minimum is {min_acres})")
+
+
 def warnings(site):
     """Things to check before trusting the score."""
     found = []
@@ -166,6 +182,9 @@ def warnings(site):
     pause = pause_warning(site, date.today())
     if pause:
         found.append(pause)
+    road_split = road_split_warning(site)
+    if road_split:
+        found.append(road_split)
     if site.flood_risk_unknown:
         found.append(f"flood risk unknown for {max(site.flood_unmapped_fraction, 0.01):.0%} of the site")
     if site.other_protected_fraction >= PROTECTED_WARNING:
@@ -293,6 +312,8 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
                             conn, profile_name)
     solar_farms = read_site_facts("site_solar_farms", ["solar_farm_fraction", "solar_farms"],
                                   "solar_farms.py", conn, profile_name)
+    roads = read_site_facts("site_roads_buildings", ["largest_piece_acres"], "roads_buildings.py",
+                            conn, profile_name)
     habitat = read_site_facts("site_habitat", ["nddb_fraction", "nddb_distance_km"], "habitat.py",
                               conn, profile_name)
     conn.close()
@@ -301,6 +322,7 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
 
     sites = sites.merge(towns, on="site_id", how="left")
     sites = sites.merge(solar_farms, on="site_id", how="left")
+    sites = sites.merge(roads, on="site_id", how="left")
     summary, details, scores = score_sites(sites, profile_name)
     summary = add_soils(summary, soils)
     summary = add_habitat(summary, habitat)
@@ -345,6 +367,10 @@ def check_scoring():
                           "statewide_fraction": [0.25], "statewide_acres": [30.0]})
     noted = add_soils(pd.DataFrame({"site_id": ["a", "b"]}), known)["soil_note"]
     assert noted[0].startswith("50% prime") and noted[1] == "farmland soil unknown"
+    def split(acres):
+        return road_split_warning(pd.Series({"largest_piece_acres": acres, "profile": "utility"}))
+    assert split(100.0) is None and "weren't checked" in split(np.nan)
+    assert "about 83 acres" in split(82.5001) and "just under 100 acres" in split(99.63)
     near = pd.DataFrame({"site_id": list("abcde"), "nddb_fraction": [0.02, 0, 0, 0, 0],
                          "nddb_distance_km": [0, 0, HABITAT_CLOSE_KM, 0.41, np.nan]})
     noted = add_habitat(pd.DataFrame({"site_id": list("abcdef")}), near)   # "f" has no row
@@ -361,7 +387,7 @@ def check_scoring():
     assert solar_farm(0.0) is None and "weren't checked" in solar_farm(np.nan)
     assert solar_farm(0.48) == "already a solar farm on at least 48% of the site (A, built 2020)"
     print("Scoring checks passed: curves, totals, missing data, ties, soil notes, solar pause, "
-          "solar farms, habitat groups")
+          "solar farms, habitat groups, road splits")
 
 
 if __name__ == "__main__":

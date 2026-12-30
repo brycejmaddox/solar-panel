@@ -21,7 +21,7 @@ from land_cover import CACHE_DIR
 from roads_buildings import (ACRE_M2, BUILDING_SETBACK_M, LOCAL_ROADS, ROAD_SETBACK_M, get_roads,
                              near)
 from scoring import (HABITAT_NOTES, LABELS, PAUSE_ENDS, SOLAR_FARM_WARNING, WEIGHTS, habitat_group,
-                     read_site_facts, solar_farm_warning, warnings)
+                     read_site_facts, road_split_warning, solar_farm_warning, warnings)
 from site_map import check_same_sites, how_scored, read_scores, split_warnings
 from solar_farms import get_solar_farms
 from transmission import TO_ALBERS, TRANSMISSION_MIN_KV, get_osm_power, parse_osm
@@ -50,6 +50,10 @@ WARNING_STEPS = [
     ("approvals are paused", "Ask the state siting agency or a permitting lawyer whether the pause "
      "applies here, and check how the land is zoned."),
     ("solar pauses weren't checked", "Find out which town the site is in and whether it limits new solar."),
+    ("roads split the site", "Check on an aerial photo whether the roads really split the site or are "
+     "farm lanes that a project could cross. If they do split it, ask the electric utility and the town "
+     "about running cables under or over them."),
+    ("road splits weren't checked", "Look at an aerial photo for roads that cut the site into pieces."),
     ("flood risk unknown", "Ask the town's floodplain official what is known about flooding on the "
      "land that the national flood map doesn't rate."),
     ("protected-land list", "Look up the deed and any easement in the town's land records, and ask "
@@ -234,12 +238,15 @@ def combine(scores, sites, extra, outlines):
                            "site. Run every step from contiguity.py's to scoring.py's again.")
     for table in extra.values():
         merged = merged.merge(table, on="site_id", how="left")
-    # Scores made before the solar farm step would hide the most important warning.
+    # Scores made before these steps ran would hide important warnings.
     for site in merged.itertuples():
-        expected = solar_farm_warning(site)
-        if expected and expected not in split_warnings(site):
-            raise RuntimeError(f"{site.site_id}: the stored warnings don't match site_solar_farms. "
-                               "Run scoring.py's step again.")
+        for table, expected in [("site_solar_farms", solar_farm_warning),
+                                ("site_roads_buildings", road_split_warning)]:
+            if table not in extra or not (text := expected(site)):
+                continue
+            if text not in split_warnings(site):
+                raise RuntimeError(f"{site.site_id}: the stored warnings don't match {table}. "
+                                   "Run scoring.py's step again.")
         if "site_habitat" in extra and habitat_group(site) != site.habitat_group:
             raise RuntimeError(f"{site.site_id}: the stored rare species group doesn't match "
                                "site_habitat. Run scoring.py's step again.")
@@ -605,7 +612,7 @@ def next_steps(site):
     """What to do first at this site: its warnings, then facts worth a look."""
     steps = [next((step for words, step in WARNING_STEPS if words in text),
                   UNKNOWN_WARNING_STEP + text) for text in split_warnings(site)]
-    if is_split(site):
+    if is_split(site) and not road_split_warning(site):   # the warning has its own step
         steps.append("Check on an aerial photo whether the roads really split the site or are farm "
                      "lanes that a project could cross.")
     if not pd.isna(site.building_count) and site.building_count > 0:
@@ -753,8 +760,8 @@ def make_site_reports(db_path="main.db", profile_name=PROJECT_SIZE, gpkg_path=No
 def made_up_site(**changes):
     """One site with every kind of fact, for the checks below."""
     facts = {
-        "site_id": "utility_1", "rank": 1.0, "score": 70.0, "town": "<b>Town</b>", "warning_count": 0,
-        "warnings": "", "soil_note": "50% prime farmland soil (60 acres), 0% statewide importance",
+        "site_id": "utility_1", "profile": "utility", "rank": 1.0, "score": 70.0, "town": "<b>Town</b>",
+        "warning_count": 0, "warnings": "", "soil_note": "50% prime farmland soil (60 acres), 0% statewide importance",
         "latitude": 41.5, "longitude": -72.5, "grid_connection": "transmission", "acres": 120.0,
         "mw_low": 17.1, "mw_high": 24.0, "flood_unmapped_fraction": 0.0, "flood_risk_unknown": 0,
         "other_protected_fraction": 0.0, "barren_fraction": 0.0, "dist_tx_km": 1.0,
@@ -776,10 +783,11 @@ def made_up_page(site, score=50.0, rank=1.0):
 
 def check_steps():
     """Every warning scoring.py can write has its own next step here."""
-    unknown = made_up_site(solar_farm_fraction=np.nan, paused_fraction=np.nan)
+    unknown = made_up_site(solar_farm_fraction=np.nan, paused_fraction=np.nan,
+                           largest_piece_acres=np.nan)
     everything = made_up_site(solar_farm_fraction=0.5, solar_farms="A, built 2020", paused_fraction=1.0,
                               flood_risk_unknown=1, flood_unmapped_fraction=0.5, barren_fraction=1.0,
-                              other_protected_fraction=0.5, tx_voltage_kv=345.0)
+                              other_protected_fraction=0.5, tx_voltage_kv=345.0, largest_piece_acres=60.0)
     for site in [unknown, everything]:
         for text in warnings(site):
             matches = [words for words, _ in WARNING_STEPS if words in text]
