@@ -13,6 +13,7 @@ from farmland_soils import send_farmland_soils_to_db
 from site_towns import send_site_towns_to_db
 from roads_buildings import send_roads_buildings_to_db
 from solar_farms import send_solar_farms_to_db
+from usable_lines import send_usable_lines_to_db
 from scoring import send_scores_to_db
 from site_map import make_site_map
 import sqlite3
@@ -31,6 +32,7 @@ RUN_FARMLAND_SOILS = False   # needs the sites table; first run downloads severa
 RUN_SITE_TOWNS = False   # needs the sites table; feeds the solar pause warning
 RUN_ROADS_BUILDINGS = False   # needs the sites table; what is left in and around each site
 RUN_SOLAR_FARMS = False   # needs the sites table; feeds the existing solar farm warning
+RUN_USABLE_LINES = False   # needs the sites table; nearest 69-230 kV line, not scored yet
 RUN_SCORING = True   # takes a second; ranks whatever is in the sites table
 RUN_SITE_MAP = False   # writes data/site_map_<profile>.html from the saved scores
 
@@ -61,6 +63,8 @@ if RUN_ROADS_BUILDINGS == True:
     send_roads_buildings_to_db()
 if RUN_SOLAR_FARMS == True:
     send_solar_farms_to_db()
+if RUN_USABLE_LINES == True:
+    send_usable_lines_to_db(grid)
 if RUN_SCORING == True:
     send_scores_to_db()
 if RUN_SITE_MAP == True:
