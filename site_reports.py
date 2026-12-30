@@ -18,8 +18,8 @@ from farmland_soils import CLASS_CODES
 from flood_zones import NFHL_FILES
 from grid_calculation import build_grid
 from land_cover import CACHE_DIR
-from roads_buildings import (ACRE_M2, BUILDING_SETBACK_M, LOCAL_ROADS, ROAD_SETBACK_M, get_roads,
-                             near)
+from roads_buildings import (ACRE_M2, BUILDING_SETBACK_M, LANES_CHECKED_ON, LOCAL_ROADS,
+                             ROAD_SETBACK_M, get_roads, near)
 from scoring import (HABITAT_NOTES, LABELS, PAUSE_ENDS, SOLAR_FARM_WARNING, WEIGHTS, habitat_group,
                      read_site_facts, road_split_warning, solar_farm_warning, warnings)
 from site_map import check_same_sites, how_scored, read_scores, split_warnings
@@ -204,7 +204,7 @@ def read_inputs(db_path, profile_name, gpkg_path):
                                           conn, profile_name),
             "site_roads_buildings": read_site_facts(
                 "site_roads_buildings", ["building_count", "building_near_count", "road_km",
-                                         "largest_piece_acres"],
+                                         "largest_piece_lanes_ok_acres", "checked_lanes"],
                 "roads_buildings.py", conn, profile_name),
             "site_solar_farms": read_site_facts(
                 "site_solar_farms", ["solar_farm_fraction", "solar_farms"], "solar_farms.py",
@@ -459,7 +459,7 @@ def summary(site, variables, count):
                      f"(it gets {weak.points:.1f} of {weak.weight}).")
     if is_split(site):
         parts.append(f"Roads appear to split it, and the biggest single piece is about "
-                     f"{number(site.largest_piece_acres)} acres.")
+                     f"{number(site.largest_piece_lanes_ok_acres)} acres.")
     found = len(split_warnings(site))
     parts.append(f"There {'is' if found == 1 else 'are'} {plural(found, 'warning')} to look into first."
                  if found else "Our few checks raised no warnings, which is not an approval.")
@@ -467,8 +467,8 @@ def summary(site, variables, count):
 
 
 def is_split(site):
-    return (not pd.isna(site.largest_piece_acres)
-            and site.largest_piece_acres < SPLIT_SHARE * site.acres)
+    return (not pd.isna(site.largest_piece_lanes_ok_acres)
+            and site.largest_piece_lanes_ok_acres < SPLIT_SHARE * site.acres)
 
 
 def warning_box(site):
@@ -533,11 +533,14 @@ def town_fact(site):
 
 
 def road_fact(site):
-    if pd.isna(site.largest_piece_acres):
+    if pd.isna(site.largest_piece_lanes_ok_acres):
         return "Unknown."
     text = (f"Strips {ROAD_SETBACK_M} m from the middle of roads and {BUILDING_SETBACK_M} m around buildings "
             "were already taken out. Those distances are our estimates. Biggest piece not split by a "
-            f"road: about {number(site.largest_piece_acres)} of {number(site.acres)} acres. ")
+            f"road: about {number(site.largest_piece_lanes_ok_acres)} of {number(site.acres)} acres. ")
+    if site.checked_lanes:
+        text += (f"This counts land on both sides of a farm lane ({site.checked_lanes}) as one piece. We "
+                 f"judged it from aerial photos on {LANES_CHECKED_ON}, so confirm it with the town. ")
     if is_split(site):
         text += "Some mapped roads are farm lanes that a project could cross, so check them. "
     if site.road_km >= 0.05:
@@ -615,6 +618,9 @@ def next_steps(site):
     if is_split(site) and not road_split_warning(site):   # the warning has its own step
         steps.append("Check on an aerial photo whether the roads really split the site or are farm "
                      "lanes that a project could cross.")
+    if not pd.isna(site.checked_lanes) and site.checked_lanes:
+        steps.append(f"Ask the town whether the farm lane in the site ({site.checked_lanes}) is a public "
+                     "road, and who may use it. If the project can't cross it, the site is split.")
     if not pd.isna(site.building_count) and site.building_count > 0:
         steps.append("Check what the buildings inside the outline are.")
     if site.habitat_group in HABITAT_STEPS:
@@ -768,8 +774,8 @@ def made_up_site(**changes):
         "tx_voltage_kv": 115.0, "dist_substation_km": 2.0, "substation_voltage_kv": 115.0,
         "soil_coverage": 1.0, **{f"{name}_acres": 20.0 for name in CLASS_CODES},
         "paused_fraction": 0.0, "building_count": 0, "building_near_count": 3, "road_km": 0.0,
-        "largest_piece_acres": 120.0, "solar_farm_fraction": 0.0, "solar_farms": "",
-        "habitat_group": "farther away", **dict.fromkeys(OTHER_HABITAT, 0.0)}
+        "largest_piece_lanes_ok_acres": 120.0, "checked_lanes": "",
+        "solar_farm_fraction": 0.0, "solar_farms": "", "habitat_group": "farther away", **dict.fromkeys(OTHER_HABITAT, 0.0)}
     return SimpleNamespace(**{**facts, **changes})
 
 
@@ -784,10 +790,11 @@ def made_up_page(site, score=50.0, rank=1.0):
 def check_steps():
     """Every warning scoring.py can write has its own next step here."""
     unknown = made_up_site(solar_farm_fraction=np.nan, paused_fraction=np.nan,
-                           largest_piece_acres=np.nan)
+                           largest_piece_lanes_ok_acres=np.nan)
     everything = made_up_site(solar_farm_fraction=0.5, solar_farms="A, built 2020", paused_fraction=1.0,
                               flood_risk_unknown=1, flood_unmapped_fraction=0.5, barren_fraction=1.0,
-                              other_protected_fraction=0.5, tx_voltage_kv=345.0, largest_piece_acres=60.0)
+                              other_protected_fraction=0.5, tx_voltage_kv=345.0,
+                              largest_piece_lanes_ok_acres=60.0)
     for site in [unknown, everything]:
         for text in warnings(site):
             matches = [words for words, _ in WARNING_STEPS if words in text]
@@ -811,11 +818,14 @@ def check_site_reports():
     assert "Already partly a solar farm" in built and html.escape(text) in built
     for group, note in HABITAT_NOTES.items():
         assert html.escape(capital(note)) in made_up_page(made_up_site(habitat_group=group))
+    lane = made_up_page(made_up_site(checked_lanes="A & B Rd"))
+    assert "Ask the town whether the farm lane in the site (A &amp; B Rd)" in lane
     # Missing data reads as unknown, and never leaks out as "nan" or a zero.
     missing = dict.fromkeys(["rank", "score", "soil_note", "soil_coverage", "paused_fraction",
                              "flood_unmapped_fraction", "other_protected_fraction", "dist_tx_km",
                              "dist_substation_km", "building_count", "building_near_count", "road_km",
-                             "largest_piece_acres", "solar_farm_fraction", "solar_farms", *OTHER_HABITAT], np.nan)
+                             "largest_piece_lanes_ok_acres", "checked_lanes", "solar_farm_fraction",
+                             "solar_farms", *OTHER_HABITAT], np.nan)
     empty = made_up_page(made_up_site(**missing, habitat_group="not checked"), score=np.nan, rank=np.nan)
     assert not re.search(r"\bnan\b", empty.lower()) and empty.count("nknown") >= 20
     assert "0.0 of" not in empty

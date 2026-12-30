@@ -159,16 +159,17 @@ def solar_farm_warning(site):
 
 def road_split_warning(site):
     """Mapped roads leave no single piece as big as the project's minimum, or None.
+    Lanes checked by eye don't count as roads (CHECKED_LANES in roads_buildings.py).
     A site may span roads (see contiguity.py), and some mapped "roads" are farm lanes
     a project could cross. So this means "check", not "rule out"."""
-    if pd.isna(site.largest_piece_acres):
+    piece = site.largest_piece_lanes_ok_acres
+    if pd.isna(piece):
         return "road splits weren't checked"
     min_acres = PROJECT_PROFILES[site.profile]["min_contiguous_acres"]
-    if site.largest_piece_acres >= min_acres:
+    if piece >= min_acres:
         return None
     # 99.6 would round to "100 acres, under the 100-acre minimum".
-    size = (f"just under {min_acres}" if round(site.largest_piece_acres) >= min_acres else
-            f"about {site.largest_piece_acres:.0f}")
+    size = (f"just under {min_acres}" if round(piece) >= min_acres else f"about {piece:.0f}")
     return (f"mapped roads split the site, and the biggest single piece is {size} acres "
             f"(the minimum is {min_acres})")
 
@@ -312,8 +313,8 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
                             conn, profile_name)
     solar_farms = read_site_facts("site_solar_farms", ["solar_farm_fraction", "solar_farms"],
                                   "solar_farms.py", conn, profile_name)
-    roads = read_site_facts("site_roads_buildings", ["largest_piece_acres"], "roads_buildings.py",
-                            conn, profile_name)
+    roads = read_site_facts("site_roads_buildings", ["largest_piece_lanes_ok_acres"],
+                            "roads_buildings.py", conn, profile_name)
     habitat = read_site_facts("site_habitat", ["nddb_fraction", "nddb_distance_km"], "habitat.py",
                               conn, profile_name)
     conn.close()
@@ -368,7 +369,8 @@ def check_scoring():
     noted = add_soils(pd.DataFrame({"site_id": ["a", "b"]}), known)["soil_note"]
     assert noted[0].startswith("50% prime") and noted[1] == "farmland soil unknown"
     def split(acres):
-        return road_split_warning(pd.Series({"largest_piece_acres": acres, "profile": "utility"}))
+        return road_split_warning(pd.Series({"largest_piece_lanes_ok_acres": acres,
+                                             "profile": "utility"}))
     assert split(100.0) is None and "weren't checked" in split(np.nan)
     assert "about 83 acres" in split(82.5001) and "just under 100 acres" in split(99.63)
     near = pd.DataFrame({"site_id": list("abcde"), "nddb_fraction": [0.02, 0, 0, 0, 0],

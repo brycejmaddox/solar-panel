@@ -44,9 +44,29 @@ COUNTIES = {"09": [f"09{number}" for number in range(110, 200, 10)]}   # CT plan
 LOCAL_ROADS = ["S1100", "S1200", "S1400", "S1630", "S1640"]   # highway to local, ramps
 MINOR_ROADS = ["S1500", "S1730", "S1740", "S1780"]   # tracks, alleys, private, parking
 
+# --- Lanes checked by eye ----------------------------------------------------
+# "Roads" that look like farm lanes or dirt tracks on aerial photos, so a project could
+# probably cross them. They don't count as splitting a site, which is all this list
+# changes: their setback stays cut out, so acres and scores stay the same.
+# A photo can't show whether a lane is legally a public road, so the reports still
+# say to ask the town. Keyed by state, then by the Census road ID (LINEARID).
+LANES_CHECKED_ON = "December 30, 2026"   # against the spring 2023 and 2025 photos
+CHECKED_LANES = {
+    "09": {
+        "1104469410386": "Plainfield: unnamed gravel lane from a farm to a gravel pit",
+        "110431753183": "Suffield: Blackhill Rd, a dirt lane past a farm building, ends in the fields",
+        "110431743270": "East Windsor: Craftsman Rd, one lane wide and partly gravel. The least certain",
+        "1102150573209": "Suffield: unnamed dirt track",
+        "1102150573178": "Suffield: unnamed dirt track",
+        "1102212766942": "Suffield: unnamed dirt track",
+        "11040285678041": "Suffield: unnamed dirt track, from a small parking area",
+    },
+}
+
 # --- Setbacks ----------------------------------------------------------------
 # Estimates, not rules: each town and permit sets its own.
 ROAD_SETBACK_M = 20       # from the road's middle: about 5 m of road, 15 m of strip
+MAX_LANE_GAP_M = 90       # 40 m of strip, plus the stepped edges of 30 m pixels
 BUILDING_SETBACK_M = 30   # about 100 ft from a building's wall
 
 ACRE_M2 = 4046.8564224
@@ -143,9 +163,10 @@ def blocked_land(roads, buildings, area):
             shapely.union_all(houses.buffer(BUILDING_SETBACK_M).to_numpy()))
 
 
-def largest_piece_acres(usable, raster):
+def largest_piece_acres(usable, raster, bridge=shapely.Polygon()):
     """Biggest connected part, by the same rule that built the sites: 30 m pixels,
-    and no joining through strips one pixel wide."""
+    and no joining through strips one pixel wide. bridge = land that may join two
+    parts but isn't counted, such as the strip along a lane that can be crossed."""
     from contiguity import PIXEL_ACRES, label_sites   # here, since contiguity imports this file
     if usable.is_empty:
         return 0.0
@@ -156,12 +177,23 @@ def largest_piece_acres(usable, raster):
                                      window.width + 2, window.height + 2)
     clip = SimpleNamespace(shape=(int(window.height), int(window.width)),
                            transform=raster.window_transform(window))
-    pieces = label_sites(burn(gpd.GeoSeries([usable]), clip))
+    counted = burn(gpd.GeoSeries([usable]), clip)
+    pieces = label_sites(counted if bridge.is_empty else counted | burn(gpd.GeoSeries([bridge]), clip))
+    pieces = np.where(counted, pieces, 0)
     return float(np.bincount(pieces.ravel())[1:].max(initial=0) * PIXEL_ACRES)
 
 
-def measure_sites(outlines, roads, buildings, raster):
-    """One row per site."""
+def lane_bridge(lanes, area, blocked):
+    """The strips along checked lanes that lie between two parts of the site. Closing
+    (grow the site, then shrink it back) fills only narrow gaps, so a lane can't join
+    parts that are far from each other."""
+    strips = shapely.union_all(lanes.buffer(ROAD_SETBACK_M).to_numpy())
+    between = area.buffer(MAX_LANE_GAP_M / 2).buffer(-MAX_LANE_GAP_M / 2)
+    return shapely.intersection(strips, between).difference(blocked)
+
+
+def measure_sites(outlines, roads, buildings, raster, checked_lanes=()):
+    """One row per site. checked_lanes = road IDs that don't split a site."""
     rows = []
     for site in outlines.itertuples():
         area = site.geometry
@@ -174,6 +206,10 @@ def measure_sites(outlines, roads, buildings, raster):
         named = meters[local].groupby(crossing["FULLNAME"][local]).sum()
         road_strip, building_strip = blocked_land(roads, buildings, area)
         usable = area.difference(shapely.union_all([road_strip, building_strip]))
+        lanes = near(roads[roads["LINEARID"].isin(checked_lanes)], area, ROAD_SETBACK_M)
+        real_strip, _ = blocked_land(roads[~roads["LINEARID"].isin(checked_lanes)], buildings, area)
+        bridge = lane_bridge(lanes, area, shapely.union_all([real_strip, building_strip]))
+        names = lanes["FULLNAME"].dropna().unique()
         rows.append({
             "site_id": site.site_id,
             # More than half inside the outline.
@@ -189,7 +225,11 @@ def measure_sites(outlines, roads, buildings, raster):
             "building_setback_acres": area.intersection(building_strip).area / ACRE_M2,
             # What is left in total, and the biggest part if every road splits the site.
             "usable_acres": usable.area / ACRE_M2,
-            "largest_piece_acres": largest_piece_acres(usable, raster)})
+            "largest_piece_acres": largest_piece_acres(usable, raster),
+            # The same, but checked farm lanes can be crossed. The split warning uses this.
+            "largest_piece_lanes_ok_acres": largest_piece_acres(usable, raster, bridge),
+            "checked_lanes": " and ".join(names) if len(names) else
+                             "unnamed" if len(lanes) else ""})
     return pd.DataFrame(rows)
 
 
@@ -209,7 +249,11 @@ def send_roads_buildings_to_db(db_path="main.db", profile_name=PROJECT_SIZE, gpk
         raise RuntimeError("The sites table and the outlines file list different sites. "
                            "Run contiguity.py's step again.")
     with rasterio.open(get_nlcd_clip(build_grid())) as raster:
-        df = measure_sites(outlines, get_roads(outlines.crs), get_buildings(outlines), raster)
+        roads, lanes = get_roads(outlines.crs), CHECKED_LANES.get(STATE_FIPS, {})
+        gone = set(lanes) - set(roads["LINEARID"])
+        if gone:   # a newer road map can renumber roads, and the lane would split again
+            raise RuntimeError(f"Checked lanes not in the road map: {gone}")
+        df = measure_sites(outlines, roads, get_buildings(outlines), raster, lanes)
     df.insert(1, "profile", profile_name)
 
     conn = sqlite3.connect(db_path, timeout=60)
@@ -231,7 +275,8 @@ def check_measuring():
     outlines = gpd.GeoDataFrame({"site_id": ["a"]}, geometry=[shapely.box(0, 0, 600, 600)],
                                 crs="EPSG:5070")
     # A road up the middle, a farm track, and one 10 x 10 m house in the left half.
-    roads = gpd.GeoDataFrame({"FULLNAME": ["Main St", None], "MTFCC": ["S1400", "S1500"]},
+    roads = gpd.GeoDataFrame({"LINEARID": ["1", "2"], "FULLNAME": ["Main St", None],
+                              "MTFCC": ["S1400", "S1500"]},
                              geometry=[shapely.LineString([(315, -50), (315, 650)]),
                                        shapely.LineString([(0, 90), (100, 90)])], crs="EPSG:5070")
     house = gpd.GeoDataFrame(geometry=[shapely.box(100, 300, 110, 310)], crs="EPSG:5070")
@@ -242,10 +287,15 @@ def check_measuring():
     # The road splits it. The left part is 10 pixels by 20 minus the yard, and the
     # right part is 9 by 20.
     assert 180 * PIXEL_ACRES < row["largest_piece_acres"] < 200 * PIXEL_ACRES
+    assert row["largest_piece_lanes_ok_acres"] == row["largest_piece_acres"] and row["checked_lanes"] == ""
+    # As a checked lane it no longer splits the site, but its own strip isn't counted.
+    lane = measure_sites(outlines, roads, house, Raster(), ["1"]).iloc[0]
+    assert lane["checked_lanes"] == "Main St" and lane["largest_piece_acres"] == row["largest_piece_acres"]
+    assert 360 * PIXEL_ACRES < lane["largest_piece_lanes_ok_acres"] <= 380 * PIXEL_ACRES
     empty = measure_sites(outlines, roads.iloc[:0], house.iloc[:0], Raster()).iloc[0]
     assert empty["building_count"] == 0 and empty["longest_road"] is None
     assert np.isclose(empty["largest_piece_acres"], 400 * PIXEL_ACRES)
-    print("Roads and buildings checks passed: counts, lengths, setbacks, splitting")
+    print("Roads and buildings checks passed: counts, lengths, setbacks, splitting, checked lanes")
 
 
 if __name__ == "__main__":
