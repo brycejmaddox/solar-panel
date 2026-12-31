@@ -16,6 +16,7 @@ from scoring import (ENERGY_RANGE, GRID_BEST_KM, HABITAT_NOTES, LABELS, LAND_VAL
 from site_towns import PAUSED_TOWNS, get_towns
 from transmission import (TO_ALBERS, TRANSMISSION_MIN_KV, VOLTAGE_CLASSES, get_osm_power,
                           parse_osm)
+from usable_lines import USABLE_MAX_KV, USABLE_MIN_KV
 
 # What this step does: read the finished scores and outlines, turn them into
 # GeoJSON (plain text that describes shapes on a map), and paste that into
@@ -123,7 +124,8 @@ def how_scored(profile):
     land = ", ".join(f"{kind.replace('_', ' or ').replace('agriculture', 'farmland')} {value:.0%}"
                      for kind, value in LAND_VALUES.items())
     return {
-        "grid": f"Full points within {GRID_BEST_KM} km of a transmission line, "
+        "grid": f"Full points within {GRID_BEST_KM} km of a usable power line "
+                f"({USABLE_MIN_KV}-{USABLE_MAX_KV} kV), "
                 f"none at {profile['max_grid_distance_km']} km.",
         "size": f"No points at {small} acres, full points from {SIZE_BEST_MULTIPLE * small}. "
                 f"Assumes {ACRES_PER_MW[0]}-{ACRES_PER_MW[1]} acres per MW.",

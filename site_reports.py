@@ -21,10 +21,11 @@ from land_cover import CACHE_DIR
 from roads_buildings import (ACRE_M2, BUILDING_SETBACK_M, LANES_CHECKED_ON, LOCAL_ROADS,
                              ROAD_SETBACK_M, get_roads, near)
 from scoring import (HABITAT_NOTES, LABELS, PAUSE_ENDS, SOLAR_FARM_WARNING, WEIGHTS, habitat_group,
-                     read_site_facts, road_split_warning, solar_farm_warning, warnings)
+                     power_line_warning, read_site_facts, road_split_warning, solar_farm_warning, warnings)
 from site_map import check_same_sites, how_scored, read_scores, split_warnings
 from solar_farms import get_solar_farms
 from transmission import TO_ALBERS, TRANSMISSION_MIN_KV, get_osm_power, parse_osm
+from usable_lines import USABLE_MAX_KV, USABLE_MIN_KV, keep_usable
 
 # What this step does: write one web page per ranked site, plus an index page, so
 # someone can decide whether a site deserves a closer look. Each page is one file
@@ -60,8 +61,11 @@ WARNING_STEPS = [
      "whoever holds the easement whether solar is allowed."),
     ("mapped as barren", "Look at a recent aerial photo first. Land mapped as barren can be a quarry, "
      "a gravel pit or a plant nursery."),
-    ("costly to connect to", "Ask the electric utility whether a lower-voltage line or substation "
-     "nearby could take the project."),
+    ("costly to connect to", "Ask the electric utility whether the usable line or a substation on it "
+     "could take the project."),
+    ("km limit", "Ask the electric utility for a rough connection cost before anything else. A line "
+     "this long may cost more than the site is worth."),
+    ("usable power line is unknown", "Ask the electric utility which lines nearby could take the project."),
 ]
 # The same for the rare species groups in scoring.py. "Farther away" needs no step of
 # its own, because the general list below already mentions surveys.
@@ -209,6 +213,10 @@ def read_inputs(db_path, profile_name, gpkg_path):
             "site_solar_farms": read_site_facts(
                 "site_solar_farms", ["solar_farm_fraction", "solar_farms"], "solar_farms.py",
                 conn, profile_name),
+            "site_usable_lines": read_site_facts(
+                "site_usable_lines", ["dist_usable_line_km", "usable_line_kv",
+                                      "dist_usable_substation_km", "usable_substation_kv"],
+                "usable_lines.py", conn, profile_name),
             "site_habitat": read_site_facts(
                 "site_habitat", ["nddb_fraction", "nddb_distance_km", *OTHER_HABITAT], "habitat.py",
                 conn, profile_name)}
@@ -241,7 +249,8 @@ def combine(scores, sites, extra, outlines):
     # Scores made before these steps ran would hide important warnings.
     for site in merged.itertuples():
         for table, expected in [("site_solar_farms", solar_farm_warning),
-                                ("site_roads_buildings", road_split_warning)]:
+                                ("site_roads_buildings", road_split_warning),
+                                ("site_usable_lines", power_line_warning)]:
             if table not in extra or not (text := expected(site)):
                 continue
             if text not in split_warnings(site):
@@ -282,9 +291,11 @@ def load_shapes(outlines, any_farms):
     """Everything the drawings show, in the outlines' map projection."""
     data, _ = get_osm_power(build_grid())
     lines = gpd.GeoDataFrame(parse_osm(data)[0], geometry="geometry", crs=TO_ALBERS.target_crs)
+    usable = gpd.GeoDataFrame(parse_osm(keep_usable(data))[0], geometry="geometry", crs=TO_ALBERS.target_crs)
     roads = get_roads(outlines.crs)
     return SimpleNamespace(
         lines=lines[lines["kv"] >= TRANSMISSION_MIN_KV].to_crs(outlines.crs),
+        usable_lines=usable.to_crs(outlines.crs),
         roads=roads[roads["MTFCC"].isin(LOCAL_ROADS)],
         farms=get_solar_farms(outlines.crs) if any_farms else None,
         powered=data["osm3s"]["timestamp_osm_base"][:10])
@@ -358,7 +369,7 @@ def drawing(window, layers, title, extra=Html("")):
 
 
 def line_label(point, kv, window, site_x):
-    """The voltage, written next to the closest point of the nearest line."""
+    """The voltage, written next to the closest point of the nearest usable line."""
     left, _, right, top = window.bounds
     scale = WIDTH / (right - left)
     x, y = (point.x - left) * scale, (top - point.y) * scale
@@ -371,7 +382,7 @@ def line_label(point, kv, window, site_x):
 
 
 def drawings(site, outline, shapes):
-    """The site close up, and the site with the nearest transmission line."""
+    """The site close up, and the site with the nearest usable line."""
     crs, wide_crs = site_projection(site), shapes.lines.crs
 
     def nearby(features, window):
@@ -390,15 +401,15 @@ def drawings(site, outline, shapes):
 
     # Unknown distance: there may be a closer line we have no data on, so the
     # drawing doesn't reach out to one and doesn't call any line the nearest.
-    area, label, caption = shape.buffer(SURROUNDINGS_M), None, "distance to the nearest line unknown"
-    if not pd.isna(site.dist_tx_km):
-        i = shapes.lines.sindex.nearest(outline, return_all=False)[1][0]
-        found = shapes.lines.iloc[[i]].to_crs(crs)
+    area, label, caption = shape.buffer(SURROUNDINGS_M), None, "distance to the nearest usable line unknown"
+    if not pd.isna(site.dist_usable_line_km):
+        i = shapes.usable_lines.sindex.nearest(outline, return_all=False)[1][0]
+        found = shapes.usable_lines.iloc[[i]].to_crs(crs)
         # The shortest link between the two shapes ends at the line's closest point.
         point = shapely.Point(shapely.shortest_line(shape, found.geometry.iloc[0]).coords[1])
         area, label = shapely.union(area, point), (point, found["kv"].iloc[0])
-        caption = ("a transmission line touches or crosses the site" if site.dist_tx_km == 0 else
-                   f"nearest transmission line {number(site.dist_tx_km, 1, ' km')} away")
+        caption = ("a usable power line touches or crosses the site" if site.dist_usable_line_km == 0 else
+                   f"nearest usable power line {number(site.dist_usable_line_km, 1, ' km')} away")
     wide = window_around(area.bounds, 0.08)
     main_roads = shapes.roads[shapes.roads["MTFCC"].isin(BIG_ROADS)]
     second = drawing(wide, [("road", nearby(main_roads, wide)), ("site", shape),
@@ -573,9 +584,10 @@ def protected_fact(site):
 
 
 def substation_fact(site):
-    if pd.isna(site.dist_substation_km):
+    if pd.isna(site.dist_usable_substation_km):
         return "Unknown."
-    return (f"{number(site.dist_substation_km, 1, ' km')} away ({site.substation_voltage_kv:g} kV). "
+    return (f"{number(site.dist_usable_substation_km, 1, ' km')} away ({site.usable_substation_kv:g} kV, in "
+            f"the {USABLE_MIN_KV}-{USABLE_MAX_KV} kV range we call usable). "
             "The score uses the distance to a line, not to a substation.")
 
 
@@ -605,7 +617,7 @@ def facts_table(site):
             ("Town rules", town_fact(site)), ("Roads and buildings", road_fact(site)),
             ("Flooding and wetlands", flood_fact(site)), ("Protected land", protected_fact(site)),
             ("Rare species areas", habitat_fact(site)),
-            ("Nearest substation", substation_fact(site))]
+            ("Nearest usable substation", substation_fact(site))]
     return tag("section", tag("h2", "Facts that are not in the score"),
                tag("table", *(tag("tr", tag("th", name, scope="row"), tag("td", text))
                               for name, text in rows), class_="facts"))
@@ -771,7 +783,9 @@ def made_up_site(**changes):
         "latitude": 41.5, "longitude": -72.5, "grid_connection": "transmission", "acres": 120.0,
         "mw_low": 17.1, "mw_high": 24.0, "flood_unmapped_fraction": 0.0, "flood_risk_unknown": 0,
         "other_protected_fraction": 0.0, "barren_fraction": 0.0, "dist_tx_km": 1.0,
-        "tx_voltage_kv": 115.0, "dist_substation_km": 2.0, "substation_voltage_kv": 115.0,
+        "tx_voltage_kv": 115.0,
+        "dist_usable_line_km": 1.0, "usable_line_kv": 115.0, "dist_usable_substation_km": 2.0,
+        "usable_substation_kv": 115.0,
         "soil_coverage": 1.0, **{f"{name}_acres": 20.0 for name in CLASS_CODES},
         "paused_fraction": 0.0, "building_count": 0, "building_near_count": 3, "road_km": 0.0,
         "largest_piece_lanes_ok_acres": 120.0, "checked_lanes": "",
@@ -790,12 +804,13 @@ def made_up_page(site, score=50.0, rank=1.0):
 def check_steps():
     """Every warning scoring.py can write has its own next step here."""
     unknown = made_up_site(solar_farm_fraction=np.nan, paused_fraction=np.nan,
-                           largest_piece_lanes_ok_acres=np.nan)
+                           largest_piece_lanes_ok_acres=np.nan, dist_usable_line_km=np.nan)
     everything = made_up_site(solar_farm_fraction=0.5, solar_farms="A, built 2020", paused_fraction=1.0,
                               flood_risk_unknown=1, flood_unmapped_fraction=0.5, barren_fraction=1.0,
                               other_protected_fraction=0.5, tx_voltage_kv=345.0,
-                              largest_piece_lanes_ok_acres=60.0)
-    for site in [unknown, everything]:
+                              largest_piece_lanes_ok_acres=60.0, dist_usable_line_km=2.0)
+    far = made_up_site(tx_voltage_kv=345.0, dist_usable_line_km=12.0)
+    for site in [unknown, everything, far]:
         for text in warnings(site):
             matches = [words for words, _ in WARNING_STEPS if words in text]
             assert len(matches) == 1, f"{len(matches)} next steps for the warning {text!r}"
@@ -822,8 +837,8 @@ def check_site_reports():
     assert "Ask the town whether the farm lane in the site (A &amp; B Rd)" in lane
     # Missing data reads as unknown, and never leaks out as "nan" or a zero.
     missing = dict.fromkeys(["rank", "score", "soil_note", "soil_coverage", "paused_fraction",
-                             "flood_unmapped_fraction", "other_protected_fraction", "dist_tx_km",
-                             "dist_substation_km", "building_count", "building_near_count", "road_km",
+                             "flood_unmapped_fraction", "other_protected_fraction", "dist_usable_line_km",
+                             "dist_usable_substation_km", "building_count", "building_near_count", "road_km",
                              "largest_piece_lanes_ok_acres", "checked_lanes", "solar_farm_fraction",
                              "solar_farms", *OTHER_HABITAT], np.nan)
     empty = made_up_page(made_up_site(**missing, habitat_group="not checked"), score=np.nan, rank=np.nan)

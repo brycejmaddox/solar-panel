@@ -6,14 +6,14 @@ import pandas as pd
 import shapely
 from config import PROJECT_PROFILES, PROJECT_SIZE
 from land_cover import CACHE_DIR
-from scoring import WEIGHTS, rank, replace_profile_rows, total_score, variable_scores
+from scoring import replace_profile_rows
 from transmission import (TO_ALBERS, TRANSMISSION_MIN_KV, get_osm_power, nearest, parse_osm,
                           to_albers)
 
 # What this step does: find the nearest power line each site could realistically
 # connect to. The sites table has the nearest line of ANY voltage, and for some
 # sites that is a 345 kV line, which needs a costly substation. This table puts
-# the two distances side by side. It only reports facts: no score uses it yet.
+# the two distances side by side. scoring.py uses the usable one for the grid score.
 
 # --- Which lines count as usable ----------------------------------------------
 # Both ends are included. These are OUR ESTIMATE for projects of about 15-100 MW,
@@ -132,22 +132,6 @@ def send_usable_lines_to_db(grid, db_path="main.db", profile_name=PROJECT_SIZE, 
     return df
 
 
-def compare_rankings(df, sites, profile_name=PROJECT_SIZE):
-    """What the ranking would be if the grid score used the usable line instead.
-    Only for looking at: nothing is saved."""
-    sites = sites.merge(df.drop(columns="profile"), on="site_id")
-    profile = PROJECT_PROFILES[profile_name]
-    now = total_score(variable_scores(sites, profile), WEIGHTS)
-    then = total_score(variable_scores(
-        sites.assign(dist_tx_km=sites["dist_usable_line_km"]), profile), WEIGHTS)
-    result = sites[["site_id", "any_line_kv", "dist_any_line_km", "usable_line_kv",
-                    "dist_usable_line_km", "dist_usable_substation_km", "usable_substation_kv",
-                    "unknown_lines_closer"]].copy()
-    result["score_now"], result["score_usable"] = now, then
-    result["rank_now"], result["rank_usable"] = rank(now), rank(then)
-    return result.sort_values("rank_now", ignore_index=True)
-
-
 def check_usable_lines():
     """Made-up lines with known answers, around a site 1 km wide."""
     assert usable_kv("345000;115000") == 115 and usable_kv("115000;69000") == 115
@@ -216,4 +200,4 @@ if __name__ == "__main__":
     conn.close()
     print(f"Sites whose any-voltage line differs from the sites table: "
           f"{count_mismatches(result, real_sites)}")
-    print(compare_rankings(result, real_sites).round(2).to_string(index=False))
+    print(result.drop(columns="profile").round(2).to_string(index=False))

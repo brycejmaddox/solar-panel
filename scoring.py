@@ -47,9 +47,6 @@ LAND_VALUES = {"shrub_grass": 1.0, "agriculture": 0.5, "barren": 0.5}
 PROTECTED_WARNING = 0.05   # share of the site on the protected-land list
 BARREN_WARNING = 0.5
 SOLAR_FARM_WARNING = 0.01  # below this it is just two outlines touching
-# Tying into a 345 kV line needs a costly substation that a project of this size
-# can rarely justify, so "close to a line" is less good news than it looks.
-HIGH_VOLTAGE_KV = 345
 # Connecticut can't approve new solar in some towns until this date (Public Act
 # 26-127, section 16). The towns are listed in site_towns.py. After it, the
 # warning switches itself off.
@@ -84,9 +81,11 @@ def line(values, zero, one):
 def variable_scores(sites, profile):
     """One 0-1 column per variable."""
     min_acres = profile["min_contiguous_acres"]
+    # The nearest line a project this size could connect to (usable_lines.py), not
+    # the nearest of any voltage: a 345 kV line needs a costly substation.
     # We only have transmission data, so a profile that connects to local
     # distribution lines gets an unknown grid score.
-    distance = (sites["dist_tx_km"].astype(float)
+    distance = (sites["dist_usable_line_km"].astype(float)
                 if profile["grid_connection"] == "transmission"
                 else pd.Series(np.nan, index=sites.index))
     return pd.DataFrame({
@@ -114,10 +113,11 @@ def rank(values):
 
 def facts(site):
     """The plain-language fact behind each variable's score."""
-    distance = ("distance unknown" if pd.isna(site.dist_tx_km) else
-                f"{site.tx_voltage_kv:.0f} kV line touches or crosses the site"
-                if site.dist_tx_km == 0 else
-                f"{site.dist_tx_km:.1f} km to the nearest line ({site.tx_voltage_kv:.0f} kV)")
+    distance = ("distance to a usable line unknown" if pd.isna(site.dist_usable_line_km) else
+                f"{site.usable_line_kv:.0f} kV line touches or crosses the site"
+                if site.dist_usable_line_km == 0 else
+                f"{site.dist_usable_line_km:.1f} km to the nearest usable line "
+                f"({site.usable_line_kv:.0f} kV)")
     mix = {"farmland": site.agriculture_fraction, "shrub or grass": site.shrub_grass_fraction,
            "barren": site.barren_fraction}
     return {
@@ -174,6 +174,27 @@ def road_split_warning(site):
             f"(the minimum is {min_acres})")
 
 
+def power_line_warning(site):
+    """The usable line is unknown, too far, or farther than an unusable one. Else None."""
+    if site.grid_connection != "transmission":
+        return None
+    if pd.isna(site.dist_usable_line_km):
+        return "distance to a usable power line is unknown"
+    # The nearest line of any voltage is closer, so its voltage must be out of range.
+    unusable_closer = site.dist_tx_km < site.dist_usable_line_km - 0.001   # 1 m, for rounding
+    limit = PROJECT_PROFILES[site.profile]["max_grid_distance_km"]
+    if site.dist_usable_line_km > limit:
+        # contiguity.py keeps sites by their distance to any line, so this can happen.
+        extra = (f", and the closer {site.tx_voltage_kv:.0f} kV line needs a costly substation"
+                 if unusable_closer else "")
+        return (f"nearest usable line ({site.usable_line_kv:.0f} kV) is {site.dist_usable_line_km:.1f} km "
+                f"away, past the {limit} km limit{extra}")
+    if unusable_closer:
+        return (f"nearest line is {site.tx_voltage_kv:.0f} kV, which is costly to connect to, and the "
+                f"nearest usable one ({site.usable_line_kv:.0f} kV) is {site.dist_usable_line_km:.1f} km away")
+    return None
+
+
 def warnings(site):
     """Things to check before trusting the score."""
     found = []
@@ -193,8 +214,9 @@ def warnings(site):
                      "possibly under an easement")
     if site.barren_fraction >= BARREN_WARNING:
         found.append("mapped as barren, so check what is really there")
-    if site.tx_voltage_kv >= HIGH_VOLTAGE_KV and site.grid_connection == "transmission":
-        found.append(f"nearest line is {site.tx_voltage_kv:.0f} kV, which is costly to connect to")
+    power_line = power_line_warning(site)
+    if power_line:
+        found.append(power_line)
     return found
 
 
@@ -315,6 +337,8 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
                                   "solar_farms.py", conn, profile_name)
     roads = read_site_facts("site_roads_buildings", ["largest_piece_lanes_ok_acres"],
                             "roads_buildings.py", conn, profile_name)
+    lines = read_site_facts("site_usable_lines", ["dist_usable_line_km", "usable_line_kv"],
+                            "usable_lines.py", conn, profile_name)
     habitat = read_site_facts("site_habitat", ["nddb_fraction", "nddb_distance_km"], "habitat.py",
                               conn, profile_name)
     conn.close()
@@ -324,6 +348,7 @@ def send_scores_to_db(db_path="main.db", profile_name=PROJECT_SIZE, csv_path=Non
     sites = sites.merge(towns, on="site_id", how="left")
     sites = sites.merge(solar_farms, on="site_id", how="left")
     sites = sites.merge(roads, on="site_id", how="left")
+    sites = sites.merge(lines, on="site_id", how="left")
     summary, details, scores = score_sites(sites, profile_name)
     summary = add_soils(summary, soils)
     summary = add_habitat(summary, habitat)
@@ -373,6 +398,14 @@ def check_scoring():
                                              "profile": "utility"}))
     assert split(100.0) is None and "weren't checked" in split(np.nan)
     assert "about 83 acres" in split(82.5001) and "just under 100 acres" in split(99.63)
+    def power(any_km, usable_km):
+        return power_line_warning(pd.Series({
+            "grid_connection": "transmission", "profile": "utility", "dist_tx_km": any_km,
+            "tx_voltage_kv": 345.0, "dist_usable_line_km": usable_km, "usable_line_kv": 115.0}))
+    assert power(1.0, 1.0) is None and "is unknown" in power(1.0, np.nan)
+    assert power(0.19, 2.35).endswith("(115 kV) is 2.4 km away")
+    assert "past the 10 km limit, and the closer 345" in power(8.6, 12.4)
+    assert power(12.4, 12.4).endswith("km limit")
     near = pd.DataFrame({"site_id": list("abcde"), "nddb_fraction": [0.02, 0, 0, 0, 0],
                          "nddb_distance_km": [0, 0, HABITAT_CLOSE_KM, 0.41, np.nan]})
     noted = add_habitat(pd.DataFrame({"site_id": list("abcdef")}), near)   # "f" has no row
@@ -389,7 +422,7 @@ def check_scoring():
     assert solar_farm(0.0) is None and "weren't checked" in solar_farm(np.nan)
     assert solar_farm(0.48) == "already a solar farm on at least 48% of the site (A, built 2020)"
     print("Scoring checks passed: curves, totals, missing data, ties, soil notes, solar pause, "
-          "solar farms, habitat groups, road splits")
+          "solar farms, habitat groups, road splits, power lines")
 
 
 if __name__ == "__main__":
